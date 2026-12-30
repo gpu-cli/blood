@@ -2713,6 +2713,19 @@ static bool test_unified_titlebar_and_chrome(void) {
                    && (send_nchittest_pt(hw, 80.0f, 54.0f, sc) == HTCLIENT)
                    && (send_nchittest_pt(hw, 18.0f, 18.0f, sc) == HTSYSMENU);
 
+        // The buttons keep 32 pt until TALL_BUTTONS gives them the title bar's height, never less.
+        const uint32_t tall = BLOOD_WIN_TITLEBAR_TALL_BUTTONS;
+        bool ht_tall = (send_nchittest_pt(hw, (float)W - 69.0f, 36.0f, sc) == HTCAPTION)
+                    && (blood_win_set_titlebar((void *)hw, 48.0f, tall, NULL, 0u) == 1u)
+                    && (send_nchittest_pt(hw, (float)W - 23.0f, 46.0f, sc) == HTCLOSE)
+                    && (send_nchittest_pt(hw, (float)W - 69.0f, 46.0f, sc) == HTMAXBUTTON)
+                    && (send_nchittest_pt(hw, (float)W - 115.0f, 46.0f, sc) == HTMINBUTTON)
+                    && (send_nchittest_pt(hw, (float)W - 69.0f, 50.0f, sc) == HTCLIENT)
+                    && (blood_win_set_titlebar((void *)hw, 20.0f, tall, NULL, 0u) == 1u)
+                    && (send_nchittest_pt(hw, (float)W - 69.0f, 30.0f, sc) == HTMAXBUTTON)
+                    && (send_nchittest_pt(hw, (float)W - 69.0f, 34.0f, sc) == HTCLIENT)
+                    && (blood_win_set_titlebar((void *)hw, 48.0f, BLOOD_WIN_TITLEBAR_SYSMENU, cutout, 1u) == 1u);
+
         // Empty-frame stays cloaked (even with unified_toolbar!), then non-empty frame uncloaks.
         uint64_t vis = blood_ui_set_visible(h, 1uLL);
         DWORD c0 = 0u, c_empty = 0u, c_full = 0u;
@@ -2783,6 +2796,17 @@ static bool test_unified_titlebar_and_chrome(void) {
             bool rb2 = (blood_ui_read_pixels(h, buf, nbytes) == (uint64_t)nbytes);
             size_t red_leave = rb2 ? count_close_red_pixels(buf, pw, ph, cls_x0, pw, 0u, cap_y1) : 1u;
 
+            // Hover paints down to the title bar's edge with TALL_BUTTONS, and to 32 pt without.
+            uint32_t bar_y1 = (uint32_t)lroundf(48.0f * sc);
+            (void)SendMessageW(hw, WM_NCMOUSEMOVE, HTCLOSE, MAKELPARAM(cpt.x, cpt.y));
+            bool rb4 = (blood_ui_read_pixels(h, buf, nbytes) == (uint64_t)nbytes);
+            size_t red_short = rb4 ? count_close_red_pixels(buf, pw, ph, cls_x0, pw, cap_y1 + 1u, bar_y1) : 1u;
+            (void)blood_win_set_titlebar((void *)hw, 48.0f, tall, NULL, 0u);
+            (void)SendMessageW(hw, WM_NCMOUSEMOVE, HTCLOSE, MAKELPARAM(cpt.x, cpt.y));
+            bool rb5 = (blood_ui_read_pixels(h, buf, nbytes) == (uint64_t)nbytes);
+            size_t red_tall = rb5 ? count_close_red_pixels(buf, pw, ph, cls_x0, pw, cap_y1 + 1u, bar_y1) : 0u;
+            (void)SendMessageW(hw, WM_NCMOUSELEAVE, 0u, 0);
+
             uint32_t cb_r = blood_win_set_titlebar((void *)hw, 48.0f,
                 BLOOD_WIN_TITLEBAR_SYSMENU | BLOOD_WIN_TITLEBAR_CUSTOM_BUTTONS, cutout, 1u);
             bool rb3 = (blood_ui_read_pixels(h, buf, nbytes) == (uint64_t)nbytes);
@@ -2791,10 +2815,11 @@ static bool test_unified_titlebar_and_chrome(void) {
 
             render_cap_ok = (glyphs_idle > 20u) && (red_idle == 0u) && saw_hover_tick
                          && (red_hover > 200u) && (red_leave == 0u)
+                         && (red_short == 0u) && (red_tall > 100u)
                          && (cb_r == 1u) && (glyphs_custom == 0u);
             if (!render_cap_ok) {
-                fprintf(stderr, "smoke_shell_win[unified] render_cap: rb=%d%d%d%d gi=%zu ri=%zu tick=%d rh=%zu rl=%zu cb=%u gc=%zu\n",
-                        rb0, rb1, rb2, rb3, glyphs_idle, red_idle, saw_hover_tick, red_hover, red_leave, cb_r, glyphs_custom);
+                fprintf(stderr, "smoke_shell_win[unified] render_cap: rb=%d%d%d%d gi=%zu ri=%zu tick=%d rh=%zu rl=%zu rs=%zu rt=%zu cb=%u gc=%zu\n",
+                        rb0, rb1, rb2, rb3, glyphs_idle, red_idle, saw_hover_tick, red_hover, red_leave, red_short, red_tall, cb_r, glyphs_custom);
             }
             free(buf);
         }
@@ -2882,7 +2907,7 @@ static bool test_unified_titlebar_and_chrome(void) {
         }
         (void)ShowWindow(hw, SW_RESTORE);
         nccalc_ok = nc_norm && nc_max && work_fit && fs_max_fit;
-        hittest_ok = ht_trans && ht_edges && ht_btns && ht_def && tb_val && ht_cfg && ht_max_corner;
+        hittest_ok = ht_trans && ht_edges && ht_btns && ht_def && tb_val && ht_cfg && ht_tall && ht_max_corner;
 
         // blood_win_set_window_icon: validation, DPI-scaled ICON_SMALL/ICON_BIG, resample, restore.
         uint8_t rgba32[32u * 32u * 4u];
