@@ -205,6 +205,9 @@ typedef struct LinuxShell {
     uint32_t          x11_last_rel_time;
     uint8_t           x11_last_rel_detail;
     bool              x11_has_rel;
+    bool              x11_up_pending; // a release not yet known to be half of an auto-repeat
+    uint8_t           x11_up_detail;
+    uint16_t          x11_up_state;
     // Latched by X11 expose/map and Wayland frame_done on skipped frames; drained as EV_RESIZE
     // with the current dimensions.
     bool              repaint_pending;
@@ -320,6 +323,8 @@ UI_LINUX_INTERNAL void     ui_linux_end_borrow_shell(uint64_t handle);
 UI_LINUX_INTERNAL uint32_t xkb_mods(struct xkb_state *st);
 UI_LINUX_INTERNAL void     compose_reset(LinuxShell *s);
 UI_LINUX_INTERNAL void     key_down(LinuxShell *s, uint32_t key);
+UI_LINUX_INTERNAL void     key_up_sym(LinuxShell *s, uint32_t key, xkb_keysym_t sym);
+UI_LINUX_INTERNAL void     key_up(LinuxShell *s, uint32_t key);
 UI_LINUX_INTERNAL void     key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat);
 UI_LINUX_INTERNAL void     key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat);
 #if UI_LINUX_HAS_TEXT_INPUT
