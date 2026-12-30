@@ -1,0 +1,164 @@
+/// `std.sys.win_private_pipe` on scripted Windows: what it asks Windows for, and that no refused
+/// step leaves a pipe or a handle behind.
+namespace std
+
+priv const PP_ENTRIES: [str; 6] = [
+    "OpenProcessToken", "GetTokenInformation", "InitializeAcl", "AddAccessAllowedAce",
+    "InitializeSecurityDescriptor", "SetSecurityDescriptorDacl",
+]
+priv const PP_TOKEN: u64 = 70
+priv const PP_PARENT: u64 = 71
+priv const PP_CHILD: u64 = 72
+priv const PP_USER: u64 = 0x1_0000_9000
+priv const PP_NAME: u64 = 0x8000
+
+/// `refuse` is the step that fails: 1 to 6 an entry that is missing, 7 to 12 the call of that entry,
+/// 13 the pipe, 14 the child's end, 15 the question who connected.
+priv struct PipeWorld {
+    refuse: std.cell.Cell<u64>
+    error: std.cell.Cell<u32>
+    stranger: std.cell.Cell<bool>
+    block: std.cell.Cell<u64>
+    open: std.cell.Cell<u64>
+    pipes: std.cell.Cell<u64>
+    listed: std.cell.Cell<u64>
+}
+
+priv fn PipeWorld.refusing(step: u64, error: u32) -> PipeWorld {
+    PipeWorld {
+        refuse: std.cell.Cell.new(step), error: std.cell.Cell.new(error), stranger: std.cell.Cell.new(false),
+        block: std.cell.Cell.new(0u64), open: std.cell.Cell.new(0u64), pipes: std.cell.Cell.new(0u64),
+        listed: std.cell.Cell.new(0u64),
+    }
+}
+
+priv fn PipeWorld.does(w: view PipeWorld, step: u64) -> bool { w.refuse.get() != step }
+
+priv layer ScriptedPipes(w: view PipeWorld): WinPipeSteps {
+    fn last_error() -> u32 { w.error.get() }
+    fn close(handle: u64) {
+        assert handle >= PP_TOKEN && handle <= PP_CHILD && w.open.get() > 0u64
+        w.open.set(w.open.get() - 1u64)
+    }
+    fn own_pid() -> u32 { 21u32 }
+    fn client_pid(pipe: u64) -> u32 {
+        assert pipe == PP_PARENT
+        if !w.does(15u64) { 0u32 } else if w.stranger.get() { 22u32 } else { 21u32 }
+    }
+    fn entry(advapi: u64, name: str) -> u64 {
+        assert advapi == 5u64
+        for i in 0u64..6u64 {
+            if PP_ENTRIES[i] == name { return if w.does(i + 1u64) { 101u64 + i } else { 0u64 } }
+        }
+        assert false
+        0u64
+    }
+    fn own_token(fp: u64) -> u64 {
+        assert fp == 101u64
+        if !w.does(7u64) { return 0u64 }
+        w.open.set(w.open.get() + 1u64)
+        PP_TOKEN
+    }
+    fn token_user(fp: u64, token: u64, buf: u64, len: u32) -> bool {
+        assert fp == 102u64 && token == PP_TOKEN && buf == w.block.get() && len == 512u32
+        winp_store_addr(buf, 0u64, PP_USER)
+        w.does(8u64)
+    }
+    fn init_acl(fp: u64, acl: u64, len: u32) -> bool {
+        assert fp == 103u64 && acl == w.block.get() + WINP_LIST_ACL && len == 256u32
+        w.does(9u64)
+    }
+    fn allow(fp: u64, acl: u64, rights: u32, sid: u64) -> bool {
+        assert fp == 104u64 && acl == w.block.get() + WINP_LIST_ACL && sid == PP_USER
+        w.does(10u64)
+    }
+    fn init_descriptor(fp: u64, sd: u64) -> bool {
+        assert fp == 105u64 && sd == w.block.get() + WINP_LIST_SD
+        w.does(11u64)
+    }
+    fn set_list(fp: u64, sd: u64, acl: u64) -> bool {
+        assert fp == 106u64 && sd == w.block.get() + WINP_LIST_SD && acl == w.block.get() + WINP_LIST_ACL
+        if w.does(12u64) { w.listed.set(w.listed.get() + 1u64) }
+        w.does(12u64)
+    }
+    fn create(name: u64, open_mode: u32, pipe_mode: u32, instances: u32, attrs: u64) -> u64 {
+        let block = w.block.get()
+        // First instance and overlapped, no other computer, one connection.
+        assert name == PP_NAME && (open_mode & 0xffff_fff0u32) == 0x4008_0000u32 && pipe_mode == 8u32 && instances == 1u32
+        // The attributes name the descriptor with this user's list, and the parent's end is never inherited.
+        assert attrs == block + WINP_LIST_SA_PARENT && winp_load_u32_le(attrs, 0u64) == 24u32
+        assert winp_load_addr(attrs, 8u64) == block + WINP_LIST_SD && winp_load_u32_le(attrs, 16u64) == 0u32
+        assert w.listed.get() == 1u64
+        if !w.does(13u64) { return 0u64 }
+        w.pipes.set(w.pipes.get() + 1u64)
+        w.open.set(w.open.get() + 1u64)
+        PP_PARENT
+    }
+    fn open(name: u64, access: u32, attrs: u64) -> u64 {
+        assert name == PP_NAME && (access == WINP_GENERIC_READ || access == WINP_GENERIC_WRITE) && attrs == w.block.get() + WINP_LIST_SA_CHILD
+        if !w.does(14u64) { return 0u64 }
+        w.open.set(w.open.get() + 1u64)
+        PP_CHILD
+    }
+}
+
+/// One attempt as `std.sys.win_private_pipe` makes it, with the block for its access list.
+priv fn pp_make(w: view PipeWorld, spec: std.sys.WinPrivatePipe) -> Result<(u64, u64), WinPipeFault> fails { std.sys.IoError } {
+    let block = winp_alloc_zeroed(WINP_LIST_BYTES)?
+    defer std.rt.cell_free(block)
+    w.block.set(block)
+    provide { ScriptedPipes(w) } {
+        let err = winp_only_this_user(5u64, block)
+        if err != 0u32 { return .Err(.Other(err)) }
+        let made = winp_pipe_ends(spec, PP_NAME, block)
+        // The child's attributes say what was asked for.
+        if made is .Ok(_) { assert (winp_load_u32_le(block + WINP_LIST_SA_CHILD, 16u64) == 1u32) == spec.child_inherits }
+        made
+    }
+}
+
+priv const PP_SPEC: std.sys.WinPrivatePipe = std.sys.WinPrivatePipe { parent_writes: true, child_extra: 0u32, child_inherits: false }
+
+test "a private pipe is made for this user alone, or not at all" {
+    for (writes, inherits) in [(true, false), (false, true)] {
+        let w = PipeWorld.refusing(0u64, 0u32)
+        let made = pp_make(w, std.sys.WinPrivatePipe { parent_writes: writes, child_extra: 0u32, child_inherits: inherits })?
+        assert made is .Ok((parent, child)) && parent == PP_PARENT && child == PP_CHILD
+        // The token is closed again, both ends are open.
+        assert w.open.get() == 2u64 && w.pipes.get() == 1u64
+    }
+    // Without its access list there is no pipe, whichever step fails. The reason goes up, also one that Windows doesn't name.
+    for refused in 1u64..13u64 {
+        for (said, told) in [(8u32, 8u32), (0u32, WINP_ERROR_ACCESS_DENIED)] {
+            let w = PipeWorld.refusing(refused, said)
+            assert pp_make(w, PP_SPEC)? is .Err(.Other(err)) && err == told
+            assert w.pipes.get() == 0u64 && w.open.get() == 0u64
+        }
+    }
+}
+
+test "a private pipe that another program reached first is closed" {
+    let w = PipeWorld.refusing(0u64, 0u32)
+    w.stranger.set(true)
+    assert pp_make(w, PP_SPEC)? is .Err(.Other(err)) && err == WINP_ERROR_ACCESS_DENIED
+    assert w.pipes.get() == 1u64 && w.open.get() == 0u64
+    // So is one of which Windows doesn't say who connected, and one that could not be opened.
+    for refused in 14u64..16u64 {
+        let w = PipeWorld.refusing(refused, WINP_ERROR_PIPE_BUSY)
+        assert pp_make(w, PP_SPEC)? is .Err(.Other(_)) && w.pipes.get() == 1u64 && w.open.get() == 0u64
+    }
+    // Only a name that is taken is worth another one.
+    assert pp_make(PipeWorld.refusing(13u64, WINP_ERROR_ACCESS_DENIED), PP_SPEC)? is .Err(.Name(_))
+    assert pp_make(PipeWorld.refusing(13u64, WINP_ERROR_PIPE_BUSY), PP_SPEC)? is .Err(.Name(_))
+    assert pp_make(PipeWorld.refusing(13u64, 8u32), PP_SPEC)? is .Err(.Other(err)) && err == 8u32
+}
+
+test "both ends of a private pipe carry bytes on Windows" {
+    if !(std.os.target() is .Windows) {
+        assert (try std.sys.win_private_pipe(PP_SPEC, "x")) is .Err(_)
+        return
+    }
+    let (parent, child) = std.sys.win_private_pipe(PP_SPEC, "x")?
+    winp_close_handle(child)
+    winp_close_handle(parent)
+}
