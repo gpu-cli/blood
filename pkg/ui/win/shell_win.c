@@ -973,6 +973,12 @@ static inline int32_t win_lparam_scancode(LPARAM lp) {
     return (int32_t)(((uintptr_t)lp >> 16) & 0x1FFu);
 }
 
+// The key that typed a WM_CHAR. A posted one, and Alt+Numpad on the release of Alt, has none.
+static inline uint32_t win_text_key(LPARAM lp) {
+    int32_t sc = win_lparam_scancode(lp);
+    return sc != 0 && (((uintptr_t)lp >> 31) & 1u) == 0u ? ui_text_key(sc) : 0u;
+}
+
 static inline bool win_is_bare_alt(uint32_t mods, bool altgr) {
     return !altgr
         && (mods & UI_MOD_OPT) != 0u
@@ -1110,6 +1116,20 @@ static void maybe_push_mods(WinShell *s, uint32_t cur_mods, uint64_t ts) {
         s->last_mods = cur_mods;
         (void)push_event_shell(s, (HostEvent){ .kind = UI_EV_MODS, .mods = cur_mods, .t_ns = ts });
     }
+}
+
+// A modifier key itself went down or up. The second Ctrl of a pair changes no modifier bit and is
+// told all the same; an auto-repeat is not.
+static void push_modifier_key(WinShell *s, uint32_t mods, LPARAM lp, bool down, uint64_t ts) {
+    if (down && win_repeat_mod(lp) != 0u) return;
+    s->last_mods = mods;
+    (void)push_event_shell(s, (HostEvent){
+        .kind = UI_EV_MODS, .mods = mods, .a = down ? 1 : 0, .b = win_lparam_scancode(lp), .t_ns = ts,
+    });
+}
+
+static bool win_is_modifier_vk(uint32_t vk) {
+    return vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN;
 }
 
 // -----------------------------------------------------------------------------
@@ -2530,7 +2550,8 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             uint64_t ts = mono_ns();
             uint32_t vk = (uint32_t)wp;
             uint32_t mods = win_current_mods();
-            maybe_push_mods(s, mods, ts);
+            if (win_is_modifier_vk(vk)) push_modifier_key(s, mods, lp, true, ts);
+            else maybe_push_mods(s, mods, ts);
             bool altgr = win_is_altgr();
             int32_t sc = win_lparam_scancode(lp);
             bool is_repeat = win_repeat_mod(lp) != 0u;
@@ -2609,7 +2630,8 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             uint32_t vk = (uint32_t)wp;
             uint32_t mods = win_current_mods();
             int32_t sc = win_lparam_scancode(lp);
-            maybe_push_mods(s, mods, ts);
+            if (win_is_modifier_vk(vk)) push_modifier_key(s, mods, lp, false, ts);
+            else maybe_push_mods(s, mods, ts);
             if (s->pending_char_sc == sc) win_clear_pending_char(s);
             uint16_t cbit = win_consumable_key_bit(vk);
             if (cbit != 0u && (s->consumed_keys & cbit) != 0u) {
@@ -2642,7 +2664,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             if (scalar != 0u) {
                 (void)push_event_shell(s, (HostEvent){
                     .kind = EV_TEXT,
-                    .mods = mods | win_repeat_mod(lp),
+                    .mods = mods | win_repeat_mod(lp) | win_text_key(lp),
                     .a = win_take_char_base_key(s, lp),
                     .b = (int32_t)scalar,
                     .t_ns = mono_ns(),
@@ -2666,7 +2688,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             if (scalar != 0u) {
                 (void)push_event_shell(s, (HostEvent){
                     .kind = EV_TEXT,
-                    .mods = mods | win_repeat_mod(lp),
+                    .mods = mods | win_repeat_mod(lp) | win_text_key(lp),
                     .a = win_take_char_base_key(s, lp),
                     .b = (int32_t)scalar,
                     .t_ns = mono_ns(),

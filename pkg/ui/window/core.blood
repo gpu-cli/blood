@@ -30,6 +30,14 @@ pub const EV_KEY_UP: u32 = 18u32
 pub const COMMIT_COMPOSED: u32 = 1u32
 /// Auto-repeat flag on `EV_KEY`, `EV_TEXT`, and uncomposed `EV_COMMIT` (`UI_MOD_REPEAT` in `ui_host_abi.h`).
 pub const MOD_REPEAT: u32 = 16u32
+/// Bits 20..31 of `EV_TEXT`'s `mods`: the raw hardware key code that typed it plus one, or 0 when none is known (`UI_TEXT_KEY_SHIFT` in `ui_host_abi.h`).
+pub const TEXT_KEY_SHIFT: u32 = 20u32
+
+/// The raw hardware key code that typed an `EV_TEXT`, in the numbers of `EV_KEY`'s `b`.
+pub fn text_key(ev: HostEvent) -> Option<i32> {
+    let key = ev.mods >> TEXT_KEY_SHIFT
+    if ev.kind == EV_TEXT && key != 0u32 { .Some(key.to_i32() - 1) } else { .None }
+}
 /// Non-zero rejection code returned by `WindowHost.close` when a windowed surface is closed
 /// off its owning UI thread. Returned by macOS (off the main thread) and Windows (off the owning
 /// UI thread; also sets ERROR_ACCESS_DENIED), matching `UI_CLOSE_WRONG_THREAD` in `ui_host_abi.h`;
