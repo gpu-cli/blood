@@ -2583,8 +2583,32 @@ int main(void) {
                 }
             if (g_pal != c->pal || g_fs != c->fs || g_ek != c->ek || g_vj != c->vj || g_act != 0
                 || (g_mp > 0) != c->mp || (g_ep > 0) != c->ep || g_ime != c->ime
-                || gn != (c->kind ? 1 : 0) || gk != c->kind || gm != c->mods || gv != c->val) {
+                || gn != (c->kind ? 1 : 0) || gk != c->kind || gv != c->val
+                || gm != (c->mods | (gk == 8u ? ui_text_key(c->kc) : 0u))) {
                 fprintf(stderr, "FAIL %s\n", c->name); fails++;
+            }
+        }
+        // Each modifier key is named, down and up, also the second one of a pair.
+        const struct { unsigned short kc; NSUInteger fl; uint32_t mods; int32_t down; } ms[] = {
+            { kVK_Command, NSEventModifierFlagCommand | 0x08u, 1u, 1 },
+            { kVK_RightCommand, NSEventModifierFlagCommand | 0x18u, 1u, 1 },
+            { kVK_Command, NSEventModifierFlagCommand | 0x10u, 1u, 0 },
+            { kVK_RightCommand, 0u, 0u, 0 },
+            { kVK_RightShift, NSEventModifierFlagShift | 0x04u, 2u, 1 },
+            { kVK_RightShift, 0u, 0u, 0 },
+            { kVK_Option, NSEventModifierFlagOption, 4u, 1 },
+        };
+        for (size_t i = 0; i < sizeof(ms) / sizeof(ms[0]); i++) {
+            while (blood_ui_poll(h, 0u, evs, 32u) > 0u) {}
+            [NSApp postEvent:[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint
+                modifierFlags:ms[i].fl timestamp:0 windowNumber:w.windowNumber context:nil
+                characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:ms[i].kc] atStart:NO];
+            int got = 0; HostEvent ev = {0}; uint64_t n = 0;
+            while ((n = blood_ui_poll(h, 0u, evs, 32u)) > 0u) for (uint64_t k = 0; k < n; k++)
+                if (evs[k].kind == UI_EV_MODS) { got++; ev = evs[k]; }
+            if (got != 1 || ev.mods != ms[i].mods || ev.a != ms[i].down || ev.b != ms[i].kc) {
+                fprintf(stderr, "FAIL modifier %zu: %d events, mods %u, a %d, b %d\n", i, got, ev.mods, ev.a, ev.b);
+                fails++;
             }
         }
         // Command-layer layouts and remapped Copy (repeat, shifted ASCII, F5, empty/surrogate).

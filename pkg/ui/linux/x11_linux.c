@@ -1537,6 +1537,7 @@ static void x11_flush_key_up(LinuxShell *s) {
     bool core_override = false;
     uint16_t base = (uint16_t)(state & ~(XCB_MOD_MASK_SHIFT | XCB_MOD_MASK_LOCK));
     xkb_keysym_t core_sym = x11_lookup_core_keysym(s, detail, base, xkb_sym, &core_override);
+    if (s->x11_xkb_ev != 0u) note_mod_key(s, detail, false);
     if (core_override) key_up_sym(s, detail, core_sym);
     else key_up(s, detail);
 }
@@ -1544,7 +1545,7 @@ static void x11_flush_key_up(LinuxShell *s) {
 static void x11_emit_mods(LinuxShell *s, uint32_t mods) {
     if (mods == s->x11_last_mods) return;
     s->x11_last_mods = mods;
-    ui_linux_push(s, (HostEvent){ .kind = EV_MODS, .mods = mods, .t_ns = mono_ns() });
+    push_mods(s, mods);
 }
 
 static inline bool x11_button_code(uint8_t detail, uint32_t *out) {
@@ -1565,6 +1566,8 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
         uint8_t type = ev->response_type & 0x7Fu;
         bool synthetic = (ev->response_type & 0x80u) != 0u;
         if (type != XCB_KEY_PRESS) x11_flush_key_up(s);
+        // XkbStateNotify follows the key it belongs to; any other event means that none came.
+        if (type != s->x11_xkb_ev) (void)flush_mod_key(s, s->x11_last_mods);
         if (type == XCB_CLIENT_MESSAGE) {
             const xcb_client_message_event_t *cm = (const xcb_client_message_event_t *)ev;
             if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE
@@ -1590,15 +1593,17 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
                 synthetic, (uint8_t)kp->detail, (uint32_t)kp->time, (uint32_t)XCB_CURRENT_TIME);
             if (is_rep) s->x11_up_pending = false;
             else x11_flush_key_up(s);
+            (void)flush_mod_key(s, s->x11_last_mods);
             if (!s->no_key && s->xkb_st) {
                 uint32_t eff_group = x11_effective_group(kp->state, s->x11_has_xkb, s->x11_mod_mode_switch);
                 xkb_state_update_mask(s->xkb_st, x11_state_mods(s, kp->state), 0, 0, 0, 0, eff_group);
                 xkb_keysym_t xkb_sym = xkb_state_key_get_one_sym(s->xkb_st, kp->detail);
                 bool core_override = false;
                 xkb_keysym_t core_sym = x11_lookup_core_keysym(s, kp->detail, kp->state, xkb_sym, &core_override);
+                if (!is_rep && s->x11_xkb_ev != 0u) note_mod_key(s, kp->detail, true);
                 if (core_override) {
                     if (core_sym != XKB_KEY_NoSymbol) {
-                        key_down_sym_repeat(s, core_sym, xkb_keysym_to_utf32(core_sym), is_rep);
+                        key_down_sym_repeat(s, kp->detail, core_sym, xkb_keysym_to_utf32(core_sym), is_rep);
                     }
                 } else {
                     key_down_repeat(s, kp->detail, is_rep);
@@ -1623,6 +1628,8 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
                 && fe->detail != XCB_NOTIFY_DETAIL_POINTER) {
                 bool was_focused = s->focused;
                 if (was_focused && type == XCB_FOCUS_OUT) {
+                    s->mod_key = 0u;
+                    s->mod_down = false;
                     x11_emit_mods(s, 0u);
                 }
                 set_focus(s, type == XCB_FOCUS_IN);
@@ -1793,7 +1800,10 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
         free(ev);
         if (s->dead) break;
     }
-    if (!s->dead) x11_flush_key_up(s);
+    if (!s->dead) {
+        x11_flush_key_up(s);
+        (void)flush_mod_key(s, s->x11_last_mods);
+    }
     if (s->x11_withdraw_state == X11_WITHDRAW_SHOW_PENDING && !s->dead
         && mono_ns() >= s->x11_withdraw_deadline_ns) {
         x11_finish_withdraw(s);

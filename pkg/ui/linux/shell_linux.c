@@ -713,7 +713,7 @@ UI_LINUX_INTERNAL uint32_t xkb_mods(struct xkb_state *st) {
 }
 
 static uint64_t toggle_fullscreen(LinuxShell *s);
-static void push_text(LinuxShell *s, uint32_t ch, uint32_t mods, uint64_t ts);
+static void push_text(LinuxShell *s, uint32_t key, uint32_t ch, uint32_t mods, uint64_t ts);
 
 // Dead keys and Compose sequences, from the locale's Compose table. EV_TEXT is Unicode in every
 // locale, so C and POSIX, like a locale with no table, use the en_US.UTF-8 one.
@@ -763,12 +763,39 @@ static bool compose_key(LinuxShell *s, xkb_keysym_t sym, uint32_t mods, bool is_
         len = ui_utf8_clamp((const uint8_t *)out, len, len);
         for (size_t i = 0u; i < len; i++) {
             if (((uint8_t)out[i] & 0xC0u) == 0x80u) continue;
-            push_text(s, ui_utf8_scalar_at((const uint8_t *)out, len, i), mods, ts);
+            push_text(s, 0u, ui_utf8_scalar_at((const uint8_t *)out, len, i), mods, ts);
         }
     }
     if (status == XKB_COMPOSE_COMPOSED || status == XKB_COMPOSE_CANCELLED) compose_reset(s);
     s->compose_held = status != XKB_COMPOSE_NOTHING;
     return s->compose_held;
+}
+
+UI_LINUX_INTERNAL void push_mods(LinuxShell *s, uint32_t mods) {
+    push(s, (HostEvent){ .kind = EV_MODS, .mods = mods, .a = s->mod_down ? 1 : 0,
+                         .b = (int32_t)s->mod_key, .t_ns = mono_ns() });
+    s->mod_key = 0u;
+    s->mod_down = false;
+}
+
+// The display server tells the key and the modifiers it makes apart, the key first. Remember it for
+// the EV_MODS that follows.
+UI_LINUX_INTERNAL void note_mod_key(LinuxShell *s, uint32_t key, bool down) {
+    if (!s->xkb_st || key <= 8u) return;
+    xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, key);
+    // AltGr has a symbol of its own, away from the others.
+    if ((sym < XKB_KEY_Shift_L || sym > XKB_KEY_Hyper_R) && sym != XKB_KEY_ISO_Level3_Shift) return;
+    (void)flush_mod_key(s, xkb_mods(s->xkb_st));
+    s->mod_key = key - 8u;
+    s->mod_down = down;
+}
+
+// The second key of a pair changes no modifier, so nothing follows it. It is told by itself, before
+// the next key and at the end of what arrived. True when there was one.
+UI_LINUX_INTERNAL bool flush_mod_key(LinuxShell *s, uint32_t mods) {
+    if (s->mod_key == 0u) return false;
+    push_mods(s, mods);
+    return true;
 }
 
 static bool linux_is_chord_scalar(uint32_t u) {
@@ -907,15 +934,20 @@ static inline uint32_t linux_key_event_mods(uint32_t mods, bool is_repeat) {
     return is_repeat ? (mods | MOD_REPEAT) : mods;
 }
 
-// Typed text: a character that is not text on the wire is dropped.
-static void push_text(LinuxShell *s, uint32_t ch, uint32_t mods, uint64_t ts) {
+// The evdev code of an xkb keycode, 0 for none.
+static inline int32_t linux_evdev(uint32_t key) { return key >= 8u ? (int32_t)(key - 8u) : 0; }
+
+// Typed text: a character that is not text on the wire is dropped. `key` is the xkb keycode that
+// typed it, or 0 for a sequence of several.
+static void push_text(LinuxShell *s, uint32_t key, uint32_t ch, uint32_t mods, uint64_t ts) {
     if (ch >= 32u && ch != 127u && (ch < 0xD800u || ch > 0xDFFFu) && (ch < 0xF700u || ch > 0xF8FFu) && ch <= 0x10FFFFu) {
-        push(s, (HostEvent){ .kind = EV_TEXT, .mods = mods, .b = (int32_t)ch, .t_ns = ts });
+        uint32_t at = key > 8u ? ui_text_key(linux_evdev(key)) : 0u;
+        push(s, (HostEvent){ .kind = EV_TEXT, .mods = mods | at, .b = (int32_t)ch, .t_ns = ts });
     }
 }
 
 // One resolved keysym (with its Unicode scalar for plain text, or 0) as a HostEvent.
-UI_LINUX_INTERNAL void key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat) {
+UI_LINUX_INTERNAL void key_down_sym_repeat(LinuxShell *s, uint32_t key, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat) {
     if (!s->xkb_st) return;
     uint32_t mods = xkb_mods(s->xkb_st);
     uint32_t ev_mods = linux_key_event_mods(mods, is_repeat);
@@ -930,18 +962,18 @@ UI_LINUX_INTERNAL void key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint
     } else if (!s->app_chords && ((sym == XKB_KEY_F11 && mods == 0u) || ((mods & (MOD_PRIMARY | MOD_SUPER)) == (MOD_PRIMARY | MOD_SUPER) && (sym == XKB_KEY_f || sym == XKB_KEY_F)))) {
         if (!is_repeat) (void)toggle_fullscreen(s);
     } else if (named != 0) {
-        push(s, (HostEvent){ .kind = EV_KEY, .mods = ev_mods, .a = named, .t_ns = ts });
+        push(s, (HostEvent){ .kind = EV_KEY, .mods = ev_mods, .a = named, .b = linux_evdev(key), .t_ns = ts });
     } else if ((mods & (MOD_PRIMARY | MOD_SUPER)) != 0) {
         // Ctrl or Super chords emit the given keysym lowercased (key_down_repeat already resolves
         // Shift-consumed level-1 keys and non-Latin layouts; X11 core_override skips both).
         uint32_t ch = xkb_keysym_to_utf32(sym);
         if (ch >= 'A' && ch <= 'Z') ch += 32u;
         if (linux_is_chord_scalar(ch)) {
-            push(s, (HostEvent){ .kind = EV_KEY, .mods = ev_mods, .a = (int32_t)ch, .t_ns = ts });
+            push(s, (HostEvent){ .kind = EV_KEY, .mods = ev_mods, .a = (int32_t)ch, .b = linux_evdev(key), .t_ns = ts });
         }
     } else {
         // The character with Shift and Alt applied; a key that types nothing is not text.
-        push_text(s, text_ch, ev_mods, ts);
+        push_text(s, key, text_ch, ev_mods, ts);
     }
 }
 
@@ -949,7 +981,7 @@ UI_LINUX_INTERNAL void key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint
 UI_LINUX_INTERNAL void key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat) {
     if (!s->xkb_st) return;
     xkb_keysym_t sym = linux_chord_sym(s->xkb_st, key, xkb_state_key_get_one_sym(s->xkb_st, key));
-    key_down_sym_repeat(s, sym, xkb_state_key_get_utf32(s->xkb_st, key), is_repeat);
+    key_down_sym_repeat(s, key, sym, xkb_state_key_get_utf32(s->xkb_st, key), is_repeat);
 }
 
 UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
@@ -972,7 +1004,7 @@ UI_LINUX_INTERNAL void key_up_sym(LinuxShell *s, uint32_t key, xkb_keysym_t sym)
         a = (int32_t)ch;
     }
     push(s, (HostEvent){ .kind = UI_EV_KEY_UP, .mods = xkb_mods(s->xkb_st), .a = a,
-                         .b = key >= 8u ? (int32_t)(key - 8u) : 0, .t_ns = mono_ns() });
+                         .b = linux_evdev(key), .t_ns = mono_ns() });
 }
 
 UI_LINUX_INTERNAL void key_up(LinuxShell *s, uint32_t key) {
@@ -1633,6 +1665,7 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
     if (!s->dead) {
         if (s->kind == UI_SURFACE_WAYLAND) {
             if (read_wayland) wayland_dispatch_pending(s);
+            if (!s->dead && s->xkb_st) (void)flush_mod_key(s, xkb_mods(s->xkb_st));
         } else {
             pump_x11(s);
             if (xcb_connection_has_error(s->xcb)) shell_die(s);
