@@ -947,6 +947,20 @@ test "CSI ?996n, CSI 14t, and CSI 18t replies" {
     assert op_take_single_reply(mut t) == "\x1b[8;24;80t"
 }
 
+test "CSI 16t answers with the size of one cell" {
+    let t: Terminal = op_test_term(24u64, 80u64)
+    t.feed_str("\x1b[16t")
+    op_expect_no_events(mut t)
+    t.resize_with_pixels(GridSize.new(24u64, 80u64), .Some(PixelSize.new(645u32, 480u32)))
+    // The five pixels that make no whole cell are left out.
+    t.feed_str("\x1b[16t")
+    assert op_take_single_reply(mut t) == "\x1b[6;20;8t"
+    // Too small for one pixel a cell: nothing true could be said.
+    t.resize_with_pixels(GridSize.new(24u64, 80u64), .Some(PixelSize.new(79u32, 480u32)))
+    t.feed_str("\x1b[16t")
+    op_expect_no_events(mut t)
+}
+
 test "WidthMethod (DEC 2027) and VS16, ZWJ, and flag width promotion" {
     // Unicode mode (default, ?2027h).
     let t: Terminal = op_test_term(4u64, 16u64)
