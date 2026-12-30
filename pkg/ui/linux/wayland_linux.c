@@ -762,6 +762,8 @@ static void kbd_enter(void *d, struct wl_keyboard *k, uint32_t ser, struct wl_su
 // The pointer may stay over the surface after the keyboard stops reporting modifiers.
 static void reset_keyboard_state(LinuxShell *s) {
     s->rep_active = false;
+    s->mod_key = 0u;
+    s->mod_down = false;
     compose_reset(s);
     if (s->xkb_st) xkb_state_update_mask(s->xkb_st, 0, 0, 0, 0, 0, 0);
 }
@@ -776,6 +778,10 @@ static void kbd_key(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t t, ui
     LinuxShell *s = d;
     if (s->no_key) return;
     uint32_t kc = key + 8u;
+    if (s->xkb_st) (void)flush_mod_key(s, xkb_mods(s->xkb_st));
+    if (state == WL_KEYBOARD_KEY_STATE_PRESSED || state == WL_KEYBOARD_KEY_STATE_RELEASED) {
+        note_mod_key(s, kc, state == WL_KEYBOARD_KEY_STATE_PRESSED);
+    }
     if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
         wl_clip_set_serial(s, ser);
         key_down(s, kc);
@@ -795,7 +801,7 @@ static void kbd_mods(void *d, struct wl_keyboard *k, uint32_t ser, uint32_t dep,
     if (s->no_key) return;
     if (s->xkb_st) {
         xkb_state_update_mask(s->xkb_st, dep, lat, lock, 0, 0, grp);
-        ui_linux_push(s, (HostEvent){ .kind = EV_MODS, .mods = xkb_mods(s->xkb_st), .t_ns = mono_ns() });
+        push_mods(s, xkb_mods(s->xkb_st));
     }
 }
 static void kbd_repeat(void *d, struct wl_keyboard *k, int32_t rate, int32_t delay) {
