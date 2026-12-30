@@ -178,11 +178,14 @@ pub enum SurfaceMode {
     /// an unoccluded hosted sibling `NSView` owns focus, `Cmd+W` still does not close the window,
     /// and AppKit routes the key to the sibling like other `Cmd` chords without emitting `EV_KEY`;
     /// does not enable AppKit native window tabbing; no-op on Linux/Windows);
+    /// `app_chords` gives the app the chords the Linux shell otherwise keeps for itself: `Ctrl+Q`
+    /// (quit), `F11` and `Ctrl+Super+F` (full screen) arrive as `EV_KEY` (no-op on macOS/Windows);
     /// `min_w_pt` and `min_h_pt` set minimum content size in logical points (`0.0` = unconstrained).
     Standard {
         start_hidden: bool = false
         unified_toolbar: bool = false
         tabbed: bool = false
+        app_chords: bool = false
         min_w_pt: f32 = 0.0
         min_h_pt: f32 = 0.0
     }
@@ -259,6 +262,9 @@ pub const WINDOW_LIGHT: u64 = 16384u64
 /// FFI bitmask flag in `WindowHost.open` (`UI_WINDOW_TABBED`): routes `Cmd+W` to the app and
 /// moves the macOS `Window -> Close` menu item to `Close Window` (`Cmd+Shift+W`) while key.
 pub const WINDOW_TABBED: u64 = 32768u64
+/// FFI bitmask flag in `WindowHost.open` (`UI_WINDOW_APP_CHORDS`): the Linux shell sends `Ctrl+Q`,
+/// `F11` and `Ctrl+Super+F` to the app instead of quitting or toggling full screen.
+pub const WINDOW_APP_CHORDS: u64 = 65536u64
 /// Maximum simultaneous native windows (`UI_MAX_WINDOWS` in `ui_host_abi.h`).
 pub const MAX_WINDOWS: u64 = 16u64
 /// Flag bit in `WindowHost.present_frame` (`UI_PRESENT_OFFSCREEN`) to render into the offscreen
@@ -440,11 +446,12 @@ impl std.Default for ui.SurfaceMode {
 @budget(max_heap_allocs: 0)
 pub fn SurfaceMode.open_bits(m: ui.SurfaceMode) -> u64 {
     match m {
-        ui.SurfaceMode.Standard { start_hidden, unified_toolbar, tabbed, .. } => {
+        ui.SurfaceMode.Standard { start_hidden, unified_toolbar, tabbed, app_chords, .. } => {
             WINDOW_KIND_STANDARD
                 | (if start_hidden { ui.WINDOW_START_HIDDEN } else { 0u64 })
                 | (if unified_toolbar { ui.WINDOW_UNIFIED_TOOLBAR } else { 0u64 })
                 | (if tabbed { ui.WINDOW_TABBED } else { 0u64 })
+                | (if app_chords { ui.WINDOW_APP_CHORDS } else { 0u64 })
         }
         ui.SurfaceMode.FloatingPanel { start_hidden, focus, ignores_mouse, .. } => {
             let focus_bit: u64 = match focus {
