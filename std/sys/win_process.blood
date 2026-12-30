@@ -517,25 +517,6 @@ priv fn winp_terminate_job(h_job: u64, exit_code: u32) -> i32 {
     }
 }
 
-priv fn winp_create_named_pipe(name_ptr: u64, open_mode: u32) -> u64 {
-    if std.os.target() is .Windows {
-        provide { WinProcSys } {
-            WinProcSys.create_named_pipe_w(
-                std.rt.win_opt_ptr(name_ptr),
-                open_mode,
-                WINP_PIPE_REJECT_REMOTE_CLIENTS,
-                1u32,
-                WINP_PIPE_BUF_BYTES,
-                WINP_PIPE_BUF_BYTES,
-                0u32,
-                Option.None,
-            )
-        }
-    } else {
-        WINP_INVALID_HANDLE
-    }
-}
-
 priv fn winp_create_file(name_ptr: u64, access: u32, share: u32, sec_attrs: u64, disp: u32, flags: u32) -> u64 {
     if std.os.target() is .Windows {
         provide { std.rt.WinKernelSys } {
