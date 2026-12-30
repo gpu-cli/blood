@@ -1520,6 +1520,24 @@ static uint32_t x11_pointer_mods(const LinuxShell *s, uint16_t state) {
          | ((mods & XCB_MOD_MASK_4) ? MOD_SUPER : 0u);
 }
 
+// Sends the release X11 reported last, once the next event (or an empty queue: the server writes an
+// auto-repeat's release and press together) shows that it is not half of an auto-repeat.
+static void x11_flush_key_up(LinuxShell *s) {
+    if (!s->x11_up_pending) return;
+    s->x11_up_pending = false;
+    if (!s->xkb_st) return;
+    uint8_t detail = s->x11_up_detail;
+    uint16_t state = s->x11_up_state;
+    uint32_t group = x11_effective_group(state, s->x11_has_xkb, s->x11_mod_mode_switch);
+    xkb_state_update_mask(s->xkb_st, x11_state_mods(s, state), 0, 0, 0, 0, group);
+    xkb_keysym_t xkb_sym = xkb_state_key_get_one_sym(s->xkb_st, detail);
+    bool core_override = false;
+    uint16_t base = (uint16_t)(state & ~(XCB_MOD_MASK_SHIFT | XCB_MOD_MASK_LOCK));
+    xkb_keysym_t core_sym = x11_lookup_core_keysym(s, detail, base, xkb_sym, &core_override);
+    if (core_override) key_up_sym(s, detail, core_sym);
+    else key_up(s, detail);
+}
+
 static void x11_emit_mods(LinuxShell *s, uint32_t mods) {
     if (mods == s->x11_last_mods) return;
     s->x11_last_mods = mods;
@@ -1543,6 +1561,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
     while ((ev = xcb_poll_for_event(s->xcb)) != NULL) {
         uint8_t type = ev->response_type & 0x7Fu;
         bool synthetic = (ev->response_type & 0x80u) != 0u;
+        if (type != XCB_KEY_PRESS) x11_flush_key_up(s);
         if (type == XCB_CLIENT_MESSAGE) {
             const xcb_client_message_event_t *cm = (const xcb_client_message_event_t *)ev;
             if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE
@@ -1566,6 +1585,8 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
             bool is_rep = x11_repeat_consume_press(
                 &s->x11_has_rel, s->x11_last_rel_detail, s->x11_last_rel_time,
                 synthetic, (uint8_t)kp->detail, (uint32_t)kp->time, (uint32_t)XCB_CURRENT_TIME);
+            if (is_rep) s->x11_up_pending = false;
+            else x11_flush_key_up(s);
             if (!s->no_key && s->xkb_st) {
                 uint32_t eff_group = x11_effective_group(kp->state, s->x11_has_xkb, s->x11_mod_mode_switch);
                 xkb_state_update_mask(s->xkb_st, x11_state_mods(s, kp->state), 0, 0, 0, 0, eff_group);
@@ -1585,6 +1606,9 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
             x11_repeat_record_release(
                 &s->x11_has_rel, &s->x11_last_rel_detail, &s->x11_last_rel_time,
                 s->no_key, synthetic, (uint8_t)kr->detail, (uint32_t)kr->time, (uint32_t)XCB_CURRENT_TIME);
+            s->x11_up_pending = !s->no_key;
+            s->x11_up_detail = kr->detail;
+            s->x11_up_state = kr->state;
         } else if (type == XCB_FOCUS_IN || type == XCB_FOCUS_OUT) {
             s->x11_has_rel = false;
             compose_reset(s);
@@ -1766,6 +1790,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
         free(ev);
         if (s->dead) break;
     }
+    if (!s->dead) x11_flush_key_up(s);
     if (s->x11_withdraw_state == X11_WITHDRAW_SHOW_PENDING && !s->dead
         && mono_ns() >= s->x11_withdraw_deadline_ns) {
         x11_finish_withdraw(s);
