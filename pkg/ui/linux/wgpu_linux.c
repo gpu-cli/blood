@@ -543,6 +543,46 @@ static bool make_pipelines(UiGpu *g) {
     return g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->stroke_pso && g->image_pso;
 }
 
+typedef struct {
+    bool failed, no_f16;
+    char first[512];
+} Refused;
+
+static void on_refused(WGPUPopErrorScopeStatus st, WGPUErrorType type, WGPUStringView msg, void *u1, void *u2) {
+    (void)u2;
+    if (st == WGPUPopErrorScopeStatus_Success && type == WGPUErrorType_NoError) return;
+    Refused *r = (Refused *)u1;
+    r->failed = true;
+    if (!msg.data || r->first[0]) return;
+    size_t n = msg.length < sizeof(r->first) - 1u ? msg.length : sizeof(r->first) - 1u;
+    memcpy(r->first, msg.data, n);
+    r->first[n] = 0;
+    static const char f16[] = "SHADER_FLOAT16_IN_FLOAT32";
+    for (size_t i = 0; i + sizeof(f16) - 1u <= msg.length; i++) {
+        if (memcmp(msg.data + i, f16, sizeof(f16) - 1u) == 0) { r->no_f16 = true; break; }
+    }
+}
+
+// A driver may refuse the shader. wgpu still returns handles then, and every frame would stay empty.
+static bool make_pipelines_checked(UiGpu *g) {
+    Refused r = { 0 };
+    WGPUPopErrorScopeCallbackInfo pop = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+    pop.mode = WGPUCallbackMode_AllowSpontaneous;
+    pop.callback = on_refused;
+    pop.userdata1 = &r;
+    push_scopes(g);
+    bool made = make_pipelines(g);
+    wgpuDevicePopErrorScope(g->device, pop);
+    wgpuDevicePopErrorScope(g->device, pop);
+    if (r.no_f16) {
+        fprintf(stderr, "ui wgpu: this graphics driver cannot read 16-bit numbers in shaders "
+                        "(SHADER_FLOAT16_IN_FLOAT32); a newer graphics driver is needed\n");
+    } else if (r.failed) {
+        fprintf(stderr, "ui wgpu: this graphics driver refused the window's shaders: %s\n", r.first);
+    }
+    return made && !r.failed && !is_device_lost(g);
+}
+
 static WGPUBindGroup make_frame_group(UiGpu *g) {
     WGPUBindGroupEntry be[10];
     memset(be, 0, sizeof(be));
@@ -882,7 +922,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
     g->text = ui_text_create(g->scale);
     // Windowed targets are configured on first render, after the shell has
     // selected the compositing mode. Headless readback needs its target now.
-    if (!g->queue || !g->text || !make_pipelines(g) || !make_resources(g) || (g->headless && !configure_targets(g))) {
+    if (!g->queue || !g->text || !make_pipelines_checked(g) || !make_resources(g) || (g->headless && !configure_targets(g))) {
         fprintf(stderr, "ui wgpu: could not build the renderer\n");
         ui_gpu_destroy(g);
         return NULL;

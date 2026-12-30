@@ -8324,6 +8324,65 @@ int main(void) {
     }
 }
 
+test "a Linux driver that refuses the shaders opens no renderer, and it says what is missing" {
+    if std.os.target_os() != 0 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let probe = r##"#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <string.h>
+#include <webgpu/webgpu.h>
+
+static const char *broken;
+static int scopes, shaders, pipelines, devices;
+static WGPUShaderModule create_shader(WGPUDevice d, const WGPUShaderModuleDescriptor *desc) {
+    shaders++;
+    devices++;
+    if (!broken) return wgpuDeviceCreateShaderModule(d, desc);
+    WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
+    wgsl.code = (WGPUStringView){ .data = broken, .length = strlen(broken) };
+    WGPUShaderModuleDescriptor smd = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    smd.nextInChain = &wgsl.chain;
+    return wgpuDeviceCreateShaderModule(d, &smd);
+}
+static void push_scope(WGPUDevice d, WGPUErrorFilter f) { scopes++; wgpuDevicePushErrorScope(d, f); }
+static WGPUFuture pop_scope(WGPUDevice d, WGPUPopErrorScopeCallbackInfo i) { scopes--; return wgpuDevicePopErrorScope(d, i); }
+static WGPURenderPipeline create_pipeline(WGPUDevice d, const WGPURenderPipelineDescriptor *desc) {
+    pipelines++;
+    return wgpuDeviceCreateRenderPipeline(d, desc);
+}
+static void release_shader(WGPUShaderModule m) { shaders--; wgpuShaderModuleRelease(m); }
+static void release_pipeline(WGPURenderPipeline p) { pipelines--; wgpuRenderPipelineRelease(p); }
+static void release_device(WGPUDevice d) { devices--; wgpuDeviceRelease(d); }
+static bool nothing_left(void) { return scopes == 0 && shaders == 0 && pipelines == 0 && devices == 0; }
+#define wgpuDeviceCreateRenderPipeline create_pipeline
+#define wgpuShaderModuleRelease release_shader
+#define wgpuRenderPipelineRelease release_pipeline
+#define wgpuDeviceRelease release_device
+#define wgpuDeviceCreateShaderModule create_shader
+#define wgpuDevicePushErrorScope push_scope
+#define wgpuDevicePopErrorScope pop_scope
+#include "pkg/ui/linux/wgpu_linux.c"
+
+int main(void) {
+    broken = "fn SHADER_FLOAT16_IN_FLOAT32() -> u32 { return missing; }";
+    assert(!ui_gpu_create(NULL, 96, 32, 1.0f) && nothing_left());
+    broken = "fn other() -> u32 { return missing; }";
+    assert(!ui_gpu_create(NULL, 96, 32, 1.0f) && nothing_left());
+    broken = NULL;
+    UiGpu *g = ui_gpu_create(NULL, 96, 32, 1.0f);
+    assert(g && scopes == 0 && pipelines > 0);
+    ui_gpu_destroy(g);
+    assert(nothing_left());
+    return 0;
+}
+"##
+        let .Some(ran) = run_gpu_probe(probe)? else { return }
+        assert ran.status is .Code(0)
+        assert ran.stderr.contains("cannot read 16-bit numbers in shaders (SHADER_FLOAT16_IN_FLOAT32)")
+        assert ran.stderr.contains("refused the window's shaders: ") && !ran.stderr.contains("ui wgpu error")
+    }
+}
+
 test "a Linux image as large as the device allows draws, and a larger or refused one is turned away" {
     if std.os.target_os() != 0 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
