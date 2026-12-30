@@ -1395,3 +1395,49 @@ test "OSC 1337 CurrentDir and OSC 7 preserve wire order in terminal cwd" {
     t.feed_str("\x1b]7;file://host/third\x07\x1b]1337;CurrentDir=/fourth\x1b\\")
     assert t.cwd() == "/fourth"
 }
+
+/// Where each picture begins: its id and its row on the screen, below 0 for the scrollback.
+priv fn picture_rows(t: Terminal) -> Vec<(u32, i64)> {
+    let first = (t.primary.evicted_rows + t.primary.live_abs_row(0u64)).to_i64()
+    let out: Vec<(u32, i64)> = Vec.new<(u32, i64)>()
+    for p in t.kitty_placements_sorted(false) {
+        if p.anchor is .Absolute { abs_row, .. } { out.push((p.image_id, abs_row.to_i64() - first)) }
+    }
+    out
+}
+
+/// A screen of ten rows with picture 1 at the top and picture 2 behind a prompt in row 7.
+priv fn two_pictures() -> Terminal {
+    let t = Terminal.new(10u64, 20u64)
+    t.feed_str("\x1b[H\x1b_Ga=T,i=1,f=32,s=1,v=1,c=2,r=2,C=1;AAAA/w==\x1b\\\x1b[8;1H$ \x1b_Ga=T,i=2,f=32,s=1,v=1,c=2,r=2,C=1;AAAA/w==\x1b\\")
+    t
+}
+
+test "pictures go down with their rows" {
+    let t = two_pictures()
+    assert picture_rows(t) == [(1u32, 0i64), (2u32, 7i64)]
+    // Up into the scrollback and down again: the rows that come back are empty, the prompt is where it was.
+    t.feed_str("\x1b[7S")
+    assert picture_rows(t) == [(1u32, -7i64), (2u32, 0i64)]
+    t.feed_str("\x1b[7T")
+    assert t.row_text(7u64).starts_with("$") && picture_rows(t) == [(1u32, -7i64), (2u32, 7i64)]
+    t.feed_str("\x1b[3J")
+    assert picture_rows(t) == [(2u32, 7i64)]
+    // Reverse index at the top is the same step. Below the top it only moves the cursor.
+    t.feed_str("\x1b[H\x1bM\x1b[5;1H\x1bM")
+    assert picture_rows(t) == [(2u32, 8i64)]
+    // What leaves at the bottom is gone, however far it went.
+    t.feed_str("\x1b[2T")
+    assert picture_rows(t).is_empty()
+    let far = two_pictures()
+    far.feed_str("\x1b[60000T")
+    assert picture_rows(far).is_empty()
+}
+
+test "pictures stay where a part of the screen or the alternate screen scrolls" {
+    for feed in ["\x1b[2;9r\x1b[2T", "\x1b[?69h\x1b[2;15s\x1b[2T", "\x1b[?1049h\x1b[2T\x1b[?1049l"] {
+        let t = two_pictures()
+        t.feed_str(feed)
+        assert picture_rows(t) == [(1u32, 0i64), (2u32, 7i64)]
+    }
+}
