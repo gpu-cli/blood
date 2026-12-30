@@ -3339,6 +3339,22 @@ priv fn screen_dispatch_csi(mut s: Screen, mut modes: Modes, csi: CsiParams, mut
                     b.push_byte('t')
                     sink.push_event(.Reply(move b))
                 }
+            } else if ps == 16u64 {
+                // One cell. A size that is no whole number of cells has a margin, which belongs to none.
+                if pixel_size is .Some(px) {
+                    let h: u64 = px.height.to_u64() / s.rows
+                    let w: u64 = px.width.to_u64() / s.cols
+                    if h > 0u64 && w > 0u64 {
+                        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+                        b.push_byte(0x1Bu8)
+                        b.push_str("[6;")
+                        b.push_u64(h)
+                        b.push_byte(';')
+                        b.push_u64(w)
+                        b.push_byte('t')
+                        sink.push_event(.Reply(move b))
+                    }
+                }
             } else if ps == 18u64 {
                 let b: std.bytes.Bytes = std.bytes.Bytes.new()
                 b.push_byte(0x1Bu8)
