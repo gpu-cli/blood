@@ -111,17 +111,7 @@ priv const WIN_JOB_EXT_BYTES: u32 = 144u32
 /// `Offset`/`OffsetHigh` (16), `hEvent` (24).
 priv const WIN_OVERLAPPED_U64S: u64 = 4u64
 priv const WIN_OVERLAPPED_HEVENT_IDX: u64 = 3u64
-priv const WIN_PIPE_ACCESS_OUTBOUND: u32 = 0x0000_0002u32
-priv const WIN_FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000u32
-priv const WIN_FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000u32
-priv const WIN_PIPE_TYPE_BYTE: u32 = 0x0000_0000u32
-priv const WIN_PIPE_WAIT: u32 = 0x0000_0000u32
-priv const WIN_PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008u32
-priv const WIN_GENERIC_READ: u32 = 0x8000_0000u32
-priv const WIN_OPEN_EXISTING: u32 = 3u32
-priv const WIN_IN_PIPE_BUF: u32 = 65536u32
 priv const WIN_OUT_PIPE_BUF: u32 = 262144u32
-priv const WIN_PIPE_CREATE_RETRIES: u64 = 16u64
 priv const WIN_WRITE_CHUNK: u64 = 65536u64
 priv const WIN_WRITE_WAIT_MS: u32 = 2u32
 priv const WIN_READ_CHUNK: u64 = 65536u64
@@ -135,11 +125,9 @@ priv const WIN_KILL_WAIT_MS: u32 = 5000u32
 priv const WIN_KILL_EXIT_CODE: u32 = 0xC000_0009u32
 /// `STATUS_CONTROL_C_EXIT`, used when terminating via `Hangup` / `Terminate`.
 priv const WIN_TERM_EXIT_CODE: u32 = 0xC000_013Au32
-priv const WIN_ERROR_ACCESS_DENIED: u32 = 5u32
 priv const WIN_ERROR_GEN_FAILURE: u32 = 31u32
 priv const WIN_ERROR_HANDLE_EOF: u32 = 38u32
 priv const WIN_ERROR_BROKEN_PIPE: u32 = 109u32
-priv const WIN_ERROR_PIPE_BUSY: u32 = 231u32
 priv const WIN_ERROR_NO_DATA: u32 = 232u32
 priv const WIN_ERROR_PIPE_NOT_CONNECTED: u32 = 233u32
 priv const WIN_ERROR_IO_INCOMPLETE: u32 = 996u32
@@ -418,16 +406,6 @@ priv fn win_pending_take(
     take
 }
 
-/// Formats the unique named-pipe path for a ConPTY overlapped input pipe.
-priv fn win_in_pipe_name(pid: u32, seq: u64) -> str {
-    "\\\\.\\pipe\\blood-pty-${pid}-${seq}"
-}
-
-/// Whether `CreateNamedPipeW` should retry with a fresh sequence number on `gle`.
-priv fn win_is_pipe_retry_error(gle: u32) -> bool {
-    gle == WIN_ERROR_PIPE_BUSY || gle == WIN_ERROR_ACCESS_DENIED
-}
-
 /// Resets a 4-`u64` Win64 `OVERLAPPED` buffer (32 bytes, `hEvent` at byte offset 24).
 priv fn win_fill_overlapped(mut ov: Vec<u64>, h_event: u64) {
     ov[0] = 0u64
@@ -626,59 +604,6 @@ priv fn win_resolve_program(program: str, path_raw: str) -> str needs { PtySys }
     program.clone()
 }
 
-/// Creates a unique outbound named pipe pair `(h_in_r, h_in_w)` for ConPTY input.
-/// `h_in_w` (parent write end) is opened with `FILE_FLAG_OVERLAPPED` and
-/// `FILE_FLAG_FIRST_PIPE_INSTANCE`; `h_in_r` (slave read end) is opened synchronously via
-/// `CreateFileW` with `GENERIC_READ`.
-priv fn win_create_overlapped_in_pipe(program: str) -> (u64, u64) needs { PtySys } fails { std.sys.IoError } {
-    if !(std.os.target() is .Windows) {
-        fail std.sys.io_of(std.os.ENOSYS, program)
-    }
-    let open_mode: u32 = WIN_PIPE_ACCESS_OUTBOUND
-        | WIN_FILE_FLAG_OVERLAPPED
-        | WIN_FILE_FLAG_FIRST_PIPE_INSTANCE
-    let pipe_mode: u32 = WIN_PIPE_TYPE_BYTE | WIN_PIPE_WAIT | WIN_PIPE_REJECT_REMOTE_CLIENTS
-    let pid: u32 = PtySys.win_get_current_process_id()
-    loop (attempt: u64 = 0u64) {
-        let seq: u64 = std.sync.next_unique_id()
-        let name_u16: Vec<u16> = std.sys.utf8_to_utf16_nul(win_in_pipe_name(pid, seq))
-        let server: u64 = PtySys.win_create_named_pipe_w(
-            name_u16.view_of(),
-            open_mode,
-            pipe_mode,
-            1u32,
-            WIN_IN_PIPE_BUF,
-            WIN_IN_PIPE_BUF,
-            0u32,
-            .None,
-        )
-        if !win_handle_valid(server) {
-            let gle: u32 = PtySys.win_get_last_error()
-            let _keep1: u64 = name_u16.len()
-            if win_is_pipe_retry_error(gle) && attempt < WIN_PIPE_CREATE_RETRIES {
-                continue(attempt + 1u64)
-            }
-            fail std.sys.win_error_to_io(gle, program)
-        }
-        let client: u64 = PtySys.win_create_file_w(
-            name_u16.view_of(),
-            WIN_GENERIC_READ,
-            0u32,
-            .None,
-            WIN_OPEN_EXISTING,
-            0u32,
-            0u64,
-        )
-        let _keep2: u64 = name_u16.len()
-        if !win_handle_valid(client) {
-            let gle: u32 = PtySys.win_get_last_error()
-            win_close_handle_quiet(server)
-            fail std.sys.win_error_to_io(gle, program)
-        }
-        break (client, server)
-    }
-}
-
 priv fn win_spawn(program: str, args: [str], opts: SpawnOptions) -> WinPty needs { PtySys } fails { std.sys.IoError } {
     if !(std.os.target() is .Windows) {
         fail std.sys.io_of(std.os.ENOSYS, program)
@@ -766,7 +691,10 @@ priv fn win_spawn(program: str, args: [str], opts: SpawnOptions) -> WinPty needs
     }
 
     // Write pipe outputs into unowned locals and transfer only on success.
-    let (tmp_in_r, tmp_in_w): (u64, u64) = win_create_overlapped_in_pipe(program)?
+    // What is typed goes through this one, so it is open to this process alone.
+    let (tmp_in_w, tmp_in_r): (u64, u64) = std.sys.win_private_pipe(
+        std.sys.WinPrivatePipe { parent_writes: true, child_extra: 0u32, child_inherits: false }, program,
+    )?
     h_in_r = tmp_in_r
     h_in_w = tmp_in_w
     let tmp_out_r: u64 = 0u64

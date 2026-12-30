@@ -1,0 +1,211 @@
+/// Local pipes with overlapped I/O on the parent's side. `CreatePipe` gives none, so these are
+/// named pipes, and a name is open to the whole computer. `std.sys.win_private_pipe` keeps each one
+/// to the process that made it: a random name, no other computer, one instance, an access list with
+/// this user alone, and a look at who connected.
+namespace std;
+
+/// The calls that only a private pipe needs. Those of `advapi32.dll` go through pointers: nothing
+/// else here uses that library, so it is loaded and not linked.
+@target(os: "windows")
+priv shareable extern service WinPipeSys {
+    fn get_named_pipe_client_process_id(pipe: u64, mut pid: u32) -> i32 = "GetNamedPipeClientProcessId";
+    @indirect fn open_token(fp: u64, process: u64, access: u32, mut token: u64) -> i32;
+    @indirect fn token_info(fp: u64, token: u64, class: u32, buf: u64, len: u32, mut got: u32) -> i32;
+    @indirect fn init_acl(fp: u64, acl: u64, len: u32, revision: u32) -> i32;
+    @indirect fn add_allowed(fp: u64, acl: u64, revision: u32, rights: u32, sid: u64) -> i32;
+    @indirect fn init_sd(fp: u64, sd: u64, revision: u32) -> i32;
+    @indirect fn set_dacl(fp: u64, sd: u64, present: i32, dacl: u64, defaulted: i32) -> i32;
+}
+
+/// The steps to a private pipe, so that a test can stand in for Windows. `False` and 0 are failures,
+/// and `last_error` tells why.
+priv service WinPipeSteps {
+    fn last_error() -> u32
+    fn close(handle: u64)
+    fn own_pid() -> u32
+    fn client_pid(pipe: u64) -> u32
+    fn entry(advapi: u64, name: str) -> u64
+    fn own_token(fp: u64) -> u64
+    fn token_user(fp: u64, token: u64, buf: u64, len: u32) -> bool
+    fn init_acl(fp: u64, acl: u64, len: u32) -> bool
+    fn allow(fp: u64, acl: u64, rights: u32, sid: u64) -> bool
+    fn init_descriptor(fp: u64, sd: u64) -> bool
+    fn set_list(fp: u64, sd: u64, acl: u64) -> bool
+    fn create(name: u64, open_mode: u32, pipe_mode: u32, instances: u32, attrs: u64) -> u64
+    fn open(name: u64, access: u32, attrs: u64) -> u64
+}
+
+priv layer WinPipeLive: WinPipeSteps needs { WinPipeSys, WinProcSys, std.rt.WinKernelSys } {
+    fn last_error() -> u32 { std.rt.WinKernelSys.get_last_error() }
+    fn close(handle: u64) { let _ = std.rt.WinKernelSys.close_handle(handle) }
+    fn own_pid() -> u32 { std.rt.WinKernelSys.get_current_process_id() }
+    fn client_pid(pipe: u64) -> u32 {
+        let pid: u32 = 0u32
+        if WinPipeSys.get_named_pipe_client_process_id(pipe, mut pid) == 0i32 { 0u32 } else { pid }
+    }
+    fn entry(advapi: u64, name: str) -> u64 {
+        std.rt.win_opt_ptr_raw(std.rt.WinKernelSys.get_proc_address(advapi, name))
+    }
+    // `TOKEN_QUERY`
+    fn own_token(fp: u64) -> u64 {
+        let token: u64 = 0u64
+        let process = std.rt.win_opt_ptr_raw(std.rt.WinKernelSys.get_current_process())
+        if WinPipeSys.open_token(fp, process, 8u32, mut token) == 0i32 { 0u64 } else { token }
+    }
+    // `TokenUser`
+    fn token_user(fp: u64, token: u64, buf: u64, len: u32) -> bool {
+        let got: u32 = 0u32
+        WinPipeSys.token_info(fp, token, 1u32, buf, len, mut got) != 0i32
+    }
+    // `ACL_REVISION`, and `SECURITY_DESCRIPTOR_REVISION` below
+    fn init_acl(fp: u64, acl: u64, len: u32) -> bool { WinPipeSys.init_acl(fp, acl, len, 2u32) != 0i32 }
+    fn allow(fp: u64, acl: u64, rights: u32, sid: u64) -> bool { WinPipeSys.add_allowed(fp, acl, 2u32, rights, sid) != 0i32 }
+    fn init_descriptor(fp: u64, sd: u64) -> bool { WinPipeSys.init_sd(fp, sd, 1u32) != 0i32 }
+    fn set_list(fp: u64, sd: u64, acl: u64) -> bool { WinPipeSys.set_dacl(fp, sd, 1i32, acl, 0i32) != 0i32 }
+    fn create(name: u64, open_mode: u32, pipe_mode: u32, instances: u32, attrs: u64) -> u64 {
+        let h = WinProcSys.create_named_pipe_w(
+            std.rt.win_opt_ptr(name), open_mode, pipe_mode, instances,
+            WINP_PIPE_BUF_BYTES, WINP_PIPE_BUF_BYTES, 0u32, std.rt.win_opt_ptr(attrs),
+        )
+        if h == WINP_INVALID_HANDLE { 0u64 } else { h }
+    }
+    fn open(name: u64, access: u32, attrs: u64) -> u64 {
+        let h = std.rt.WinKernelSys.create_file_w(
+            std.rt.win_opt_ptr(name), access, 0u32, std.rt.win_opt_ptr(attrs),
+            WINP_OPEN_EXISTING, WINP_FILE_ATTRIBUTE_NORMAL, 0u64,
+        )
+        if h == WINP_INVALID_HANDLE { 0u64 } else { h }
+    }
+}
+
+/// The parent's end is always overlapped and never inheritable.
+@derive(Copy)
+pub struct std.sys.WinPrivatePipe {
+    /// The parent writes and the child reads, or the other way round.
+    pub parent_writes: bool,
+    /// Rights that the child's end has besides reading or writing.
+    pub child_extra: u32,
+    pub child_inherits: bool,
+}
+
+/// Why no pipe came. Only `Name` is worth another try, with another name.
+@derive(Copy)
+priv enum WinPipeFault {
+    Name(u32),
+    Other(u32),
+}
+
+// One zeroed block holds what the access list is made of: `TOKEN_USER` with its SID, the
+// descriptor, the list, and the two `SECURITY_ATTRIBUTES`.
+priv const WINP_LIST_USER_BYTES: u64 = 512u64
+priv const WINP_LIST_SD: u64 = 512u64
+priv const WINP_LIST_ACL: u64 = 576u64
+priv const WINP_LIST_ACL_BYTES: u64 = 256u64
+priv const WINP_LIST_SA_PARENT: u64 = 832u64
+priv const WINP_LIST_SA_CHILD: u64 = 864u64
+priv const WINP_LIST_BYTES: u64 = 1024u64
+/// `FILE_ALL_ACCESS`
+priv const WINP_PIPE_ALL_ACCESS: u32 = 0x001f_01ffu32
+
+priv fn winp_load_addr(base: u64, off: u64) -> u64 {
+    winp_load_u32_le(base, off).to_u64() | (winp_load_u32_le(base, off + 4u64).to_u64() << 32u64)
+}
+
+priv fn winp_store_addr(base: u64, off: u64, addr: u64) {
+    winp_store_u32_le(base, off, (addr & 0xffff_ffffu64).to_u32())
+    winp_store_u32_le(base, off + 4u64, (addr >> 32u64).to_u32())
+}
+
+priv fn winp_last_fault() -> u32 needs { WinPipeSteps } {
+    let err = WinPipeSteps.last_error()
+    if err == 0u32 { WINP_ERROR_ACCESS_DENIED } else { err }
+}
+
+/// Builds a list with full access for this user and nobody else in the zeroed `block`. Returns 0, or
+/// the reason why not, and then there must be no pipe either: every user could read from it.
+priv fn winp_only_this_user(advapi: u64, block: u64) -> u32 needs { WinPipeSteps } {
+    let open_token = WinPipeSteps.entry(advapi, "OpenProcessToken")
+    let token_info = WinPipeSteps.entry(advapi, "GetTokenInformation")
+    let init_acl = WinPipeSteps.entry(advapi, "InitializeAcl")
+    let add_allowed = WinPipeSteps.entry(advapi, "AddAccessAllowedAce")
+    let init_sd = WinPipeSteps.entry(advapi, "InitializeSecurityDescriptor")
+    let set_dacl = WinPipeSteps.entry(advapi, "SetSecurityDescriptorDacl")
+    if open_token == 0u64 || token_info == 0u64 || init_acl == 0u64 || add_allowed == 0u64
+        || init_sd == 0u64 || set_dacl == 0u64 {
+        return winp_last_fault()
+    }
+    let token = WinPipeSteps.own_token(open_token)
+    if token == 0u64 { return winp_last_fault() }
+    let read_err = if WinPipeSteps.token_user(token_info, token, block, WINP_LIST_USER_BYTES.to_u32()) { 0u32 } else { winp_last_fault() }
+    WinPipeSteps.close(token)
+    if read_err != 0u32 { return read_err }
+    // The first word of `TOKEN_USER` points at the SID behind it.
+    let user = winp_load_addr(block, 0u64)
+    let (sd, acl) = (block + WINP_LIST_SD, block + WINP_LIST_ACL)
+    if user == 0u64
+        || !WinPipeSteps.init_acl(init_acl, acl, WINP_LIST_ACL_BYTES.to_u32())
+        || !WinPipeSteps.allow(add_allowed, acl, WINP_PIPE_ALL_ACCESS, user)
+        || !WinPipeSteps.init_descriptor(init_sd, sd)
+        || !WinPipeSteps.set_list(set_dacl, sd, acl) {
+        return winp_last_fault()
+    }
+    for at in [WINP_LIST_SA_PARENT, WINP_LIST_SA_CHILD] {
+        winp_store_u32_le(block, at + WINP_SA_OFF_LEN, WINP_SA_SIZE.to_u32())
+        winp_store_addr(block, at + 8u64, sd)
+    }
+    0u32
+}
+
+/// Both ends of one pipe called `name_ptr`: the parent's, then the child's. Never leaves one open.
+priv fn winp_pipe_ends(spec: std.sys.WinPrivatePipe, name_ptr: u64, block: u64) -> Result<(u64, u64), WinPipeFault> needs { WinPipeSteps } {
+    let mode = WINP_FILE_FLAG_FIRST_PIPE_INSTANCE | WINP_FILE_FLAG_OVERLAPPED
+        | (if spec.parent_writes { WINP_PIPE_ACCESS_OUTBOUND } else { WINP_PIPE_ACCESS_INBOUND })
+    let parent = WinPipeSteps.create(name_ptr, mode, WINP_PIPE_REJECT_REMOTE_CLIENTS, 1u32, block + WINP_LIST_SA_PARENT)
+    if parent == 0u64 {
+        let err = winp_last_fault()
+        let taken = err == WINP_ERROR_ACCESS_DENIED || err == WINP_ERROR_PIPE_BUSY
+        return .Err(if taken { .Name(err) } else { .Other(err) })
+    }
+    winp_store_u32_le(block, WINP_LIST_SA_CHILD + WINP_SA_OFF_INHERIT, if spec.child_inherits { 1u32 } else { 0u32 })
+    let access = (if spec.parent_writes { WINP_GENERIC_READ } else { WINP_GENERIC_WRITE }) | spec.child_extra
+    let child = WinPipeSteps.open(name_ptr, access, block + WINP_LIST_SA_CHILD)
+    if child == 0u64 {
+        let err = winp_last_fault()
+        WinPipeSteps.close(parent)
+        return .Err(.Other(err))
+    }
+    if WinPipeSteps.client_pid(parent) != WinPipeSteps.own_pid() {
+        WinPipeSteps.close(child)
+        WinPipeSteps.close(parent)
+        return .Err(.Other(WINP_ERROR_ACCESS_DENIED))
+    }
+    .Ok((parent, child))
+}
+
+/// Makes a pipe that only this process can open, and returns the parent's and the child's end.
+/// Fails rather than make one without its access list. `program` names what it is for in the error.
+pub fn std.sys.win_private_pipe(spec: std.sys.WinPrivatePipe, program: str) -> (u64, u64) fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { fail std.sys.io_of(std.os.ENOSYS, program) }
+    let advapi = match std.rt.win_load_system_dll("advapi32.dll") {
+        .Ok(h) => h,
+        .Err(err) => fail std.sys.win_error_to_io(err, program),
+    }
+    defer { let _ = provide { std.rt.WinKernelSys } { std.rt.WinKernelSys.free_library(advapi) } }
+    let block = winp_alloc_zeroed(WINP_LIST_BYTES)?
+    defer std.rt.cell_free(block)
+    let list_err = provide { WinPipeSys, WinProcSys, std.rt.WinKernelSys } { provide { WinPipeLive } { winp_only_this_user(advapi, block) } }
+    if list_err != 0u32 { fail std.sys.win_error_to_io(list_err, program) }
+    loop (attempt: u64 = 0u64) {
+        let name = winp_pipe_name_u16() catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, program),
+        }
+        let made = provide { WinPipeSys, WinProcSys, std.rt.WinKernelSys } { provide { WinPipeLive } { winp_pipe_ends(spec, winp_slice_u16_ptr(name.view_of()), block) } }
+        let _keep = name.len()
+        match made {
+            .Ok(ends) => break ends,
+            .Err(.Name(_)) if attempt < 32u64 => continue(attempt + 1u64),
+            .Err(.Name(err)) => fail std.sys.win_error_to_io(err, program),
+            .Err(.Other(err)) => fail std.sys.win_error_to_io(err, program),
+        }
+    }
+}

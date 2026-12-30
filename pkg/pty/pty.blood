@@ -227,8 +227,6 @@ pub shareable extern service PtySys {
     @target(os: "windows")
     priv fn win_set_last_error(code: u32) = "SetLastError";
     @target(os: "windows")
-    priv fn win_get_current_process_id() -> u32 = "GetCurrentProcessId";
-    @target(os: "windows")
     priv fn win_get_tick_count64() -> u64 = "GetTickCount64";
     @target(os: "windows")
     priv fn win_close_handle(handle: u64) -> i32 = "CloseHandle";
@@ -244,27 +242,6 @@ pub shareable extern service PtySys {
     priv fn win_reset_event(h_event: u64) -> i32 = "ResetEvent";
     @target(os: "windows")
     priv fn win_create_pipe(mut read_pipe: u64, mut write_pipe: u64, attrs: Option<WinPtr>, size: u32) -> i32 = "CreatePipe";
-    @target(os: "windows")
-    priv fn win_create_named_pipe_w(
-        @ptr name: [u16],
-        open_mode: u32,
-        pipe_mode: u32,
-        max_instances: u32,
-        out_buf_size: u32,
-        in_buf_size: u32,
-        default_timeout: u32,
-        sec_attrs: Option<WinPtr>,
-    ) -> u64 = "CreateNamedPipeW";
-    @target(os: "windows")
-    priv fn win_create_file_w(
-        @ptr path: [u16],
-        desired_access: u32,
-        share_mode: u32,
-        sec_attrs: Option<WinPtr>,
-        creation_disp: u32,
-        flags_and_attrs: u32,
-        template_file: u64,
-    ) -> u64 = "CreateFileW";
     @target(os: "windows")
     priv fn win_create_pseudo_console(size: u32, h_input: u64, h_output: u64, flags: u32, mut h_pc: u64) -> i32 = "CreatePseudoConsole";
     @target(os: "windows")
