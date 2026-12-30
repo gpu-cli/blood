@@ -3200,7 +3200,6 @@ int main(int argc, char **argv) {
     if (strcmp(t->faces[16].path, seed) != 0) return 7;
     if (!expect_reg(t, 17u, "NoSuchBloodFontXYZ", 0u, NULL)) return 8;
     if (!expect_reg(t, 17u, "monospace:bogus", 0u, NULL)) return 9;
-    if (!expect_reg(t, 17u, "monospace:italic", 0u, NULL)) return 10;
     if (!expect_reg(t, 17u, "monospace:oblique", 0u, NULL)) return 11;
 
     // All four bare generic aliases resolve, and a literal "Monospace" PostScript name cannot
@@ -3216,6 +3215,28 @@ int main(int argc, char **argv) {
     if (!expect_reg(t, 19u, "sans-serif", 0u, "")) return 15;
     if (!expect_reg(t, 19u, "serif", 0u, "")) return 16;
     if (!expect_reg(t, 19u, "system-ui", 0u, "")) return 17;
+
+    // ":italic" after a generic alias finds that family's italic or oblique face at the weight
+    // asked for. A family without one is refused, although another family has one.
+    if (!expect_reg(t, 19u, "monospace:italic", 0u, NULL)) return 10;
+    static const Fx it[] = {
+        { "fx_reg.ttf", "TestMono", "TestMono-Regular", "regular", "roman", "en", NULL },
+        { "fx_ob.ttf", "TestMono", "TestMono-Oblique", "regular", "oblique", "en", NULL },
+        { "fx_bob.ttf", "TestMono", "TestMono-BoldOblique", "bold", "oblique", "en", NULL },
+        { "fx_other.ttf", "OtherSans", "OtherSans-Italic", "regular", "italic", "en", NULL },
+    };
+    static const char it_xml[] = MATCH("pattern",
+        "<test name=\"family\"><string>monospace</string></test>"
+        "<edit name=\"family\" mode=\"prepend\" binding=\"strong\"><string>TestMono</string></edit>");
+    if (!install_fx(seed, dir, it, 4u, it_xml)) return 70;
+    if (!expect_reg(t, 19u, "monospace:italic", 0u, "fx_ob.ttf")) return 71;
+    if (!expect_reg(t, 19u, "Monospace:Italic", 3u, "fx_bob.ttf")) return 72;
+    if (!expect_reg(t, 19u, "monospace", 0u, "fx_reg.ttf")) return 73;
+    if (!expect_reg(t, 19u, "monospace:italic:bold", 0u, NULL)) return 74;
+    if (!expect_reg(t, 19u, "TestMono:italic", 0u, NULL)) return 75;
+    const Fx none[] = { it[0], it[3] };
+    if (!install_fx(seed, dir, none, 2u, it_xml)) return 76;
+    if (!expect_reg(t, 19u, "monospace:italic", 0u, NULL)) return 77;
 
     // PostScript lookup still finds the exact face when a strong rule prepends another family
     // (even when the default family matches FC_LANG="ka" and the requested face is "en").
