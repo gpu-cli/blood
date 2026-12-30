@@ -321,6 +321,7 @@ uint32_t blood_win_set_window_opacity(void *hwnd, float alpha);
 #define BLOOD_WIN_TITLEBAR_CUSTOM_BUTTONS    0x1u // Skip host-drawn Fluent caption buttons (keep HTMIN/MAX/CLOSE).
 #define BLOOD_WIN_TITLEBAR_SYSMENU           0x2u // Expose a 36x36 pt top-left HTSYSMENU icon hit region.
 #define BLOOD_WIN_TITLEBAR_NO_F11            0x4u // Deliver bare VK_F11 as UI_KEY_F11 instead of toggling fullscreen.
+#define BLOOD_WIN_TITLEBAR_TALL_BUTTONS      0x8u // Caption buttons as tall as the title bar, never below their usual 32 pt.
 #define BLOOD_WIN_TITLEBAR_MAX_RECTS         256u
 // Configures the unified titlebar (UI_WINDOW_UNIFIED_TOOLBAR) for the live Blood UI window owning
 // hwnd (opaque HWND): drag-region height in logical points (0 disables HTCAPTION, max 16384),
