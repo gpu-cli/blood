@@ -2274,3 +2274,34 @@ test "Active Find splits a contiguous run, choosing contrasting ink below the bl
     assert has_text_run(scene, shell, "before")
     assert has_text_run(scene, shell, "after")
 }
+
+test "a host that moves the view shows the scrollbar the way the wheel does" {
+    for to in [vt.ScrollTarget.Delta(3), .PageUp, .Top] {
+        let pane = PaneState.new(6, 40, .Dark)
+        pane.cursor_blink_enabled = false
+        // With mouse reports on, a wheel would go to the program instead.
+        rnt_feed(mut pane, "\x1b[?1000h\x1b[?1006h")
+        for i in 0..80 { rnt_feed(mut pane, "line ${i}\r\n") }
+        assert pane.scrollbar is .Hidden
+
+        pane.scroll_view(.Bottom, 1_000)
+        assert pane.scrollbar is .Hidden && pane.term.viewport_offset() == 0
+
+        let shown: u64 = 5_000
+        pane.scroll_view(to, shown)
+        assert pane.term.viewport_offset() > 0
+        let .Fading { shown_at_ns, alpha, .. } = pane.scrollbar else { assert false; return }
+        assert shown_at_ns == shown && alpha == 1.0
+
+        let actions = Vec.new<PaneAction>()
+        pane.tick(shown + SCROLLBAR_HOLD_NS + SCROLLBAR_FADE_NS, mut actions)
+        assert pane.scrollbar is .Hidden
+        for a in actions.view_of() { assert !(a is .SendBytes(_)) }
+
+        // Already at the top, the view has nowhere to go.
+        if to is .Top {
+            pane.scroll_view(.Top, 9_000)
+            assert pane.scrollbar is .Hidden
+        }
+    }
+}
