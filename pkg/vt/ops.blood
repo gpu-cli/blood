@@ -1307,6 +1307,36 @@ priv fn op_linefeed(mut s: Screen, modes: Modes, keep_bottom_wide_head: bool) {
     }
 }
 
+/// Move the primary screen's pictures with rows that scrolled down by `count` over the whole screen.
+/// Scrolling up needs no such step there: rows then keep their lifetime number. Regions and the
+/// alternate screen leave pictures in place in both directions.
+@cold
+priv fn op_pictures_follow_down(s: Screen, modes: Modes, mut sink: TermSink, count: u64) {
+    let whole = s.scroll_top == 0u64 && s.scroll_bottom + 1u64 == s.rows
+        && s.effective_left(modes) == 0u64 && s.effective_right(modes) + 1u64 == s.cols
+    if modes.screen is .Alternate || !whole { return }
+    let first = wrap_add_u64(s.evicted_rows, s.live_abs_row(0u64))
+    let n = if count > s.rows { s.rows } else { count }
+    let at: Vec<u64> = Vec.new<u64>()
+    let rows: Vec<u64> = Vec.new<u64>()
+    let ids: Vec<RowId> = Vec.new<RowId>()
+    let cols: Vec<u32> = Vec.new<u32>()
+    let alive: Vec<bool> = Vec.new<bool>()
+    for (idx, abs_row, col) in sink.kitty.collect_absolute_anchors(false) {
+        // Pictures that begin in the scrollback stay with their rows.
+        if abs_row >= first {
+            let to = abs_row - first + n
+            let stays = to < s.rows
+            at.push(idx)
+            rows.push(wrap_add_u64(first, to))
+            ids.push(s.row_meta(s.live_abs_row(if stays { to } else { 0u64 })).row_id())
+            cols.push(col)
+            alive.push(stays)
+        }
+    }
+    sink.kitty.apply_remapped_anchors(false, at.view_of(), rows.view_of(), ids.view_of(), cols.view_of(), alive.view_of())
+}
+
 priv fn screen_reverse_index(mut s: Screen, modes: Modes) {
     if s.cursor.row == s.scroll_top {
         let left: u64 = s.effective_left(modes)
@@ -2528,7 +2558,13 @@ priv fn screen_dispatch_esc(mut s: Screen, mut modes: Modes, csi: CsiParams, mut
                 op_linefeed(mut s, modes, false)
             },
             'H' => { s.set_tab(s.cursor.col) },
-            'M' => { screen_reverse_index(mut s, modes) },
+            'M' => {
+                let left = s.effective_left(modes)
+                let right = s.effective_right(modes)
+                let scrolls = s.cursor.row == s.scroll_top && s.cursor.col >= left && s.cursor.col <= right
+                screen_reverse_index(mut s, modes)
+                if scrolls && sink.kitty.placement_count() > 0u64 { op_pictures_follow_down(s, modes, mut sink, 1u64) }
+            },
             'N' => { s.single_shift = .Some(.G2) },
             'O' => { s.single_shift = .Some(.G3) },
             'V' => { set_protected_mode(mut s, .Iso) },
@@ -3234,6 +3270,7 @@ priv fn screen_dispatch_csi(mut s: Screen, mut modes: Modes, csi: CsiParams, mut
         'T' => {
             let n: u64 = csi.primary_nz(0u64, 1u64)
             op_scroll_down_margins(mut s, modes, s.scroll_top, s.scroll_bottom, n)
+            if sink.kitty.placement_count() > 0u64 { op_pictures_follow_down(s, modes, mut sink, n) }
             if s.has_double_width && s.cursor.row >= s.scroll_top && s.cursor.row <= s.scroll_bottom {
                 op_clamp_cursor_dw(mut s)
             }
