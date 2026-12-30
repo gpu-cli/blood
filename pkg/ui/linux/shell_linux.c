@@ -961,6 +961,36 @@ UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
 #include "x11_linux.c"
 #endif
 
+// One released key as the HostEvent the Mac host would send for it: the named code or the key's
+// character without modifiers, lowercased, in `a`, and the evdev code in `b`.
+UI_LINUX_INTERNAL void key_up_sym(LinuxShell *s, uint32_t key, xkb_keysym_t sym) {
+    int32_t a = named_key_code(sym);
+    if (a == 0) {
+        uint32_t ch = xkb_keysym_to_utf32(sym);
+        if (ch >= 'A' && ch <= 'Z') ch += 32u;
+        if (!linux_is_chord_scalar(ch)) return;
+        a = (int32_t)ch;
+    }
+    push(s, (HostEvent){ .kind = UI_EV_KEY_UP, .mods = xkb_mods(s->xkb_st), .a = a,
+                         .b = key >= 8u ? (int32_t)(key - 8u) : 0, .t_ns = mono_ns() });
+}
+
+UI_LINUX_INTERNAL void key_up(LinuxShell *s, uint32_t key) {
+    if (!s->xkb_st) return;
+    xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, key);
+    // A keypad digit keeps the level Num Lock gave it; any other character key reports level 0.
+    bool keypad = sym >= XKB_KEY_KP_Space && sym <= XKB_KEY_KP_Equal;
+    if (named_key_code(sym) == 0 && !keypad) {
+        const xkb_keysym_t *syms = NULL;
+        xkb_layout_index_t lay = xkb_state_key_get_layout(s->xkb_st, key);
+        if (lay != XKB_LAYOUT_INVALID
+            && xkb_keymap_key_get_syms_by_level(xkb_state_get_keymap(s->xkb_st), key, lay, 0u, &syms) == 1) {
+            sym = syms[0];
+        }
+    }
+    key_up_sym(s, key, sym);
+}
+
 // --- Shared dispatch -------------------------------------------------------------------------
 
 static uint64_t toggle_fullscreen(LinuxShell *s) {

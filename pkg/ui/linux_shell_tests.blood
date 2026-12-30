@@ -7116,9 +7116,11 @@ static void send_keymap(const char *bytes, size_t len, uint32_t size) {
 static void types(int32_t ch) {
     kbd_key(&s, NULL, 0, 0, 16, WL_KEYBOARD_KEY_STATE_PRESSED);
     kbd_key(&s, NULL, 0, 0, 16, WL_KEYBOARD_KEY_STATE_RELEASED);
-    assert(s.tail - s.head == 1u);
+    assert(s.tail - s.head == 2u);
     HostEvent ev = s.inbox[s.head++];
     assert(ev.kind == EV_TEXT && ev.b == ch);
+    ev = s.inbox[s.head++];
+    assert(ev.kind == UI_EV_KEY_UP && ev.a == ch);
 }
 
 static void accepted(const char *bytes, size_t len, int32_t ch) {
@@ -7221,10 +7223,11 @@ test "Linux dead keys and Compose sequences type the composed character on Wayla
 #include <assert.h>
 
 void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
-static xcb_generic_event_t *pending;
+static xcb_generic_event_t *pending, *pending_next;
 xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *) {
     xcb_generic_event_t *ev = pending;
-    pending = NULL;
+    pending = pending_next;
+    pending_next = NULL;
     return ev;
 }
 
@@ -7256,9 +7259,9 @@ static void key(uint32_t code, bool repeat) {
         assert(ev);
         *ev = (xcb_key_press_event_t){ .response_type = press ? XCB_KEY_PRESS : XCB_KEY_RELEASE,
                                       .detail = (uint8_t)(code + 8u), .state = held, .time = now };
-        pending = (xcb_generic_event_t *)ev;
-        pump_x11(&s);
+        *(press && repeat ? &pending_next : &pending) = (xcb_generic_event_t *)ev;
     }
+    pump_x11(&s);
 }
 static void press(uint32_t code) { key(code, false); }
 
@@ -7448,10 +7451,11 @@ test "Linux Ctrl+Shift and Super+Shift chords report the active layout's unshift
 #include <assert.h>
 
 void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
-static xcb_generic_event_t *pending;
+static xcb_generic_event_t *pending, *pending_next;
 xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *) {
     xcb_generic_event_t *ev = pending;
-    pending = NULL;
+    pending = pending_next;
+    pending_next = NULL;
     return ev;
 }
 
@@ -7487,9 +7491,9 @@ static void check_state(bool x11, uint32_t evdev, uint16_t raw_mods, uint16_t lo
                 .detail = (uint8_t)(evdev + 8u),
                 .state = (uint16_t)(raw_mods | locked | ((grp & 3u) << 13u)), .time = now,
             };
-            pending = (xcb_generic_event_t *)ev;
-            pump_x11(&s);
+            *(p && repeat ? &pending_next : &pending) = (xcb_generic_event_t *)ev;
         }
+        pump_x11(&s);
     } else {
         kbd_mods(&s, NULL, 0, raw_mods, 0, locked, grp);
         s.head = s.tail = 0u;
@@ -7640,6 +7644,130 @@ int main(void) {
         s.app_chords = false;
         check(x11, 16u, CT, false, EV_QUIT, 0u, 0);
     }
+    xkb_state_unref(s.xkb_st);
+    xkb_keymap_unref(s.xkb_map);
+    xkb_context_unref(s.xkb_ctx);
+    pthread_mutex_destroy(&s.mu);
+    return 0;
+}
+"##
+        assert run_wayland_probe(probe)?
+    }
+}
+
+test "Linux tells an app that a key was let go, on Wayland and X11, and not for an auto-repeat" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let probe: str = r##"#include "pkg/ui/linux/shell_linux.c"
+#include <assert.h>
+
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+static xcb_generic_event_t *queue[4];
+static size_t queued, taken;
+xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *) {
+    if (taken < queued) return queue[taken++];
+    queued = taken = 0u;
+    return NULL;
+}
+
+static LinuxShell s = { .mu = PTHREAD_MUTEX_INITIALIZER, .wake_fds = { -1, -1 }, .x11_has_xkb = true };
+static bool x11;
+static uint32_t now = 1u;
+enum { K2 = 3, KA = 30, KLSHIFT = 42, KS = 31, KKP1 = 79, KF11 = 87 };
+
+static void set_layout(const char *lay) {
+    struct xkb_rule_names names = { .rules = "evdev", .model = "pc105", .layout = lay };
+    struct xkb_keymap *map = xkb_keymap_new_from_names(s.xkb_ctx, &names, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    assert(map);
+    struct xkb_state *st = xkb_state_new(map);
+    assert(st);
+    x11_install_xkb_map(&s, map, st);
+}
+static void put(bool down, uint32_t code, uint16_t mods) {
+    xcb_key_press_event_t *ev = calloc(1, sizeof(*ev));
+    assert(ev && queued < 4u);
+    *ev = (xcb_key_press_event_t){ .response_type = down ? XCB_KEY_PRESS : XCB_KEY_RELEASE,
+                                   .detail = (uint8_t)(code + 8u), .state = mods, .time = now };
+    queue[queued++] = (xcb_generic_event_t *)ev;
+}
+static void key(bool down, uint32_t code, uint16_t mods) {
+    now++;
+    if (x11) {
+        put(down, code, mods);
+        pump_x11(&s);
+    } else {
+        kbd_mods(&s, NULL, 0, (uint32_t)(mods & 0xEFu), 0, mods & 16u, 0);
+        s.head = s.tail = 0u;
+        kbd_key(&s, NULL, 0, 0, code, down ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED);
+    }
+}
+static void none(void) { assert(s.head == s.tail); }
+static HostEvent next(void) {
+    assert(s.head != s.tail);
+    HostEvent ev = s.inbox[s.head];
+    s.head = (s.head + 1u) % INBOX_CAP;
+    return ev;
+}
+static void up(int32_t a, uint32_t code, uint32_t mods) {
+    HostEvent ev = next();
+    assert(ev.kind == UI_EV_KEY_UP && ev.a == a && ev.b == (int32_t)code && ev.mods == mods);
+}
+static void tap(uint32_t code, uint16_t raw, int32_t a, uint32_t mods) {
+    s.head = s.tail = 0u;
+    key(true, code, raw);
+    s.head = s.tail = 0u;
+    key(false, code, raw);
+    up(a, code, mods);
+    none();
+}
+
+int main(void) {
+    s.xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    assert(s.xkb_ctx);
+    xkb_context_set_log_level(s.xkb_ctx, XKB_LOG_LEVEL_CRITICAL);
+    for (int m = 0; m < 2; m++) {
+        x11 = m == 1;
+        set_layout("us");
+        tap(KA, 0u, 'a', 0u);
+        tap(KA, 1u, 'a', MOD_SHIFT);
+        tap(K2, 1u, '2', MOD_SHIFT);
+        tap(KA, 4u, 'a', MOD_PRIMARY);
+        tap(KF11, 0u, UI_KEY_F11, 0u);
+        tap(KKP1, 16u, '1', 0u);
+        tap(KKP1, 0u, 0xF72B, 0u);
+        // A modifier is told by EV_MODS alone.
+        key(false, KLSHIFT, 1u);
+        none();
+        set_layout("de");
+        tap(26u, 1u, 0xFC, MOD_SHIFT);
+        set_layout("us");
+        s.no_key = true;
+        key(true, KA, 0u);
+        key(false, KA, 0u);
+        none();
+        s.no_key = false;
+    }
+    // An auto-repeat on X11 is a release and a press of one time: no key-up until the last release.
+    key(true, KA, 0u);
+    assert(next().kind == EV_TEXT);
+    for (int i = 0; i < 2; i++) {
+        now++;
+        put(false, KA, 0u);
+        put(true, KA, 0u);
+        pump_x11(&s);
+        HostEvent rep = next();
+        assert(rep.kind == EV_TEXT && (rep.mods & MOD_REPEAT) != 0u);
+        none();
+    }
+    // The release goes out before the next key's press.
+    now++;
+    put(false, KA, 0u);
+    now++;
+    put(true, KS, 0u);
+    pump_x11(&s);
+    up('a', KA, 0u);
+    assert(next().kind == EV_TEXT);
+    none();
     xkb_state_unref(s.xkb_st);
     xkb_keymap_unref(s.xkb_map);
     xkb_context_unref(s.xkb_ctx);
