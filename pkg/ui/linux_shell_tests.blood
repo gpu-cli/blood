@@ -5780,13 +5780,13 @@ int main(void) {
     // Typed 'a' fresh vs repeat; key_down forwards is_repeat = false.
     set_key(&st, 'a', 'a', 0u);
     key_down_repeat(&s, 38u, false);
-    if (g_event_count != 1 || g_events[0].kind != EV_TEXT || g_events[0].mods != 0u || g_events[0].b != 'a') return 10;
+    if (g_event_count != 1 || g_events[0].kind != EV_TEXT || g_events[0].mods != ui_text_key(30) || g_events[0].b != 'a') return 10;
     reset_events();
     key_down_repeat(&s, 38u, true);
-    if (g_event_count != 1 || g_events[0].kind != EV_TEXT || g_events[0].mods != UI_MOD_REPEAT || g_events[0].b != 'a') return 11;
+    if (g_event_count != 1 || g_events[0].kind != EV_TEXT || g_events[0].mods != (UI_MOD_REPEAT | ui_text_key(30)) || g_events[0].b != 'a') return 11;
     reset_events();
     key_down(&s, 38u);
-    if (g_event_count != 1 || g_events[0].kind != EV_TEXT || g_events[0].mods != 0u || g_events[0].b != 'a') return 12;
+    if (g_event_count != 1 || g_events[0].kind != EV_TEXT || g_events[0].mods != ui_text_key(30) || g_events[0].b != 'a') return 12;
     reset_events();
     set_key(&st, XKB_KEY_Return, 0u, MOD_SHIFT);
     key_down(&s, 36u);
@@ -7526,7 +7526,7 @@ static void check_state(bool x11, uint32_t evdev, uint16_t raw_mods, uint16_t lo
     HostEvent ev = s.inbox[s.head];
     s.head = (s.head + 1u) % INBOX_CAP;
     assert(s.head == s.tail);
-    assert(ev.kind == want_kind && ev.mods == want_mods);
+    assert(ev.kind == want_kind && ev.mods == (want_mods | (want_kind == EV_TEXT ? ui_text_key((int32_t)evdev) : 0u)));
     if (want_val < 0) assert(ev.b > 127);
     else assert((want_kind == EV_KEY ? ev.a : ev.b) == want_val);
 }
@@ -7694,7 +7694,7 @@ xcb_generic_event_t *xcb_poll_for_event(xcb_connection_t *) {
 static LinuxShell s = { .mu = PTHREAD_MUTEX_INITIALIZER, .wake_fds = { -1, -1 }, .x11_has_xkb = true };
 static bool x11;
 static uint32_t now = 1u;
-enum { K2 = 3, KA = 30, KLSHIFT = 42, KS = 31, KKP1 = 79, KF11 = 87 };
+enum { K2 = 3, KA = 30, KLSHIFT = 42, KRSHIFT = 54, KS = 31, KKP1 = 79, KF11 = 87, KALTGR = 100, XKB_EV = 85 };
 
 static void set_layout(const char *lay) {
     struct xkb_rule_names names = { .rules = "evdev", .model = "pc105", .layout = lay };
@@ -7733,6 +7733,29 @@ static void up(int32_t a, uint32_t code, uint32_t mods) {
     HostEvent ev = next();
     assert(ev.kind == UI_EV_KEY_UP && ev.a == a && ev.b == (int32_t)code && ev.mods == mods);
 }
+static void mod(int32_t down, uint32_t code, uint32_t mods) {
+    HostEvent ev = next();
+    assert(ev.kind == EV_MODS && ev.a == down && ev.b == (int32_t)code && ev.mods == mods);
+}
+// One Shift key as the display server tells it: the key, then the modifiers if they changed.
+static void shift(bool down, uint32_t code, uint16_t before, uint16_t after) {
+    now++;
+    if (x11) {
+        put(down, code, before);
+        if (after != before) {
+            XkbStateNotifyWire *sn = calloc(1, sizeof(*sn));
+            assert(sn && queued < 4u);
+            *sn = (XkbStateNotifyWire){ .response_type = XKB_EV, .xkb_type = 2u, .mods = (uint8_t)after,
+                                        .changed = X11_XKB_STATE_MOD_MASK };
+            queue[queued++] = (xcb_generic_event_t *)sn;
+        }
+        pump_x11(&s);
+    } else {
+        kbd_key(&s, NULL, 0, 0, code, down ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED);
+        if (after != before) kbd_mods(&s, NULL, 0, after, 0, 0, 0);
+        (void)flush_mod_key(&s, xkb_mods(s.xkb_st));
+    }
+}
 static void tap(uint32_t code, uint16_t raw, int32_t a, uint32_t mods) {
     s.head = s.tail = 0u;
     key(true, code, raw);
@@ -7768,6 +7791,42 @@ int main(void) {
         none();
         s.no_key = false;
     }
+    // Every modifier key is named, down and up, also the second one of a pair, which changes no
+    // modifier. Text and keys name theirs.
+    s.focused = true;
+    for (int m = 0; m < 2; m++) {
+        x11 = m == 1;
+        s.x11_xkb_ev = x11 ? XKB_EV : 0u;
+        s.x11_last_mods = 0u;
+        s.head = s.tail = 0u;
+        shift(true, KLSHIFT, 0u, 1u);
+        mod(1, KLSHIFT, MOD_SHIFT);
+        shift(true, KRSHIFT, 1u, 1u);
+        mod(1, KRSHIFT, MOD_SHIFT);
+        shift(false, KLSHIFT, 1u, 1u);
+        mod(0, KLSHIFT, MOD_SHIFT);
+        shift(false, KRSHIFT, 1u, 0u);
+        mod(0, KRSHIFT, 0u);
+        none();
+        set_layout("de");
+        shift(true, KALTGR, 0u, 128u);
+        mod(1, KALTGR, 0u);
+        shift(false, KALTGR, 128u, 0u);
+        mod(0, KALTGR, 0u);
+        set_layout("us");
+        none();
+        key(true, KA, 0u);
+        HostEvent typed = next();
+        assert(typed.kind == EV_TEXT && typed.b == 'a' && typed.mods >> UI_TEXT_KEY_SHIFT == KA + 1u);
+        key(false, KA, 0u);
+        s.head = s.tail = 0u;
+        key(true, KA, 4u);
+        HostEvent chord = next();
+        assert(chord.kind == EV_KEY && chord.a == 'a' && chord.b == KA);
+        key(false, KA, 0u);
+        s.head = s.tail = 0u;
+    }
+    s.x11_xkb_ev = 0u;
     // An auto-repeat on X11 is a release and a press of one time: no key-up until the last release.
     key(true, KA, 0u);
     assert(next().kind == EV_TEXT);
@@ -9936,7 +9995,7 @@ int main(void) {
         let sc_stop = sh_c.find("static bool linux_is_ascii_letter(") ?? 0
         assert sc_start > 0
         assert sc_stop > sc_start
-        let ks_start = sh_c.find("static void push_text(LinuxShell *s, uint32_t ch, uint32_t mods, uint64_t ts) {") ?? 0
+        let ks_start = sh_c.find("static inline int32_t linux_evdev(") ?? 0
         let ks_stop = sh_c.find("UI_LINUX_INTERNAL void key_down_repeat(") ?? 0
         assert ks_start > 0 && ks_stop > ks_start
         let kpath: str = td.join("kdsym.c")?
@@ -9979,27 +10038,28 @@ static void push(LinuxShell *s, HostEvent ev) { (void)s; if (g_n < 16) g_ev[g_n+
 int main(void) {
     struct xkb_state st = { 0u };
     LinuxShell s = { &st, false };
-    key_down_sym_repeat(&s, 0xE9u, 0xE9u, false);
-    key_down_sym_repeat(&s, 0x10065E5u, 0x65E5u, false);
-    key_down_sym_repeat(&s, 0x101F600u, 0x1F600u, false);
-    key_down_sym_repeat(&s, 0u, 0xD800u, false);
-    key_down_sym_repeat(&s, 0u, 0xDFFFu, false);
-    key_down_sym_repeat(&s, 0u, 0x110000u, false);
-    key_down_sym_repeat(&s, 0u, 0xF700u, false);
-    key_down_sym_repeat(&s, 0u, 0xF8FFu, false);
-    key_down_sym_repeat(&s, 0u, 127u, false);
-    key_down_sym_repeat(&s, 0u, 31u, false);
-    key_down_sym_repeat(&s, 0u, 0u, false);
-    key_down_sym_repeat(&s, XKB_KEY_space, 32u, false);
+    key_down_sym_repeat(&s, 38u, 0xE9u, 0xE9u, false);
+    key_down_sym_repeat(&s, 38u, 0x10065E5u, 0x65E5u, false);
+    key_down_sym_repeat(&s, 38u, 0x101F600u, 0x1F600u, false);
+    key_down_sym_repeat(&s, 38u, 0u, 0xD800u, false);
+    key_down_sym_repeat(&s, 38u, 0u, 0xDFFFu, false);
+    key_down_sym_repeat(&s, 38u, 0u, 0x110000u, false);
+    key_down_sym_repeat(&s, 38u, 0u, 0xF700u, false);
+    key_down_sym_repeat(&s, 38u, 0u, 0xF8FFu, false);
+    key_down_sym_repeat(&s, 38u, 0u, 127u, false);
+    key_down_sym_repeat(&s, 38u, 0u, 31u, false);
+    key_down_sym_repeat(&s, 38u, 0u, 0u, false);
+    key_down_sym_repeat(&s, 38u, XKB_KEY_space, 32u, false);
     st.mods = MOD_PRIMARY;
-    key_down_sym_repeat(&s, 'C', 'C', true);
-    key_down_sym_repeat(&s, XKB_KEY_Q, 'Q', false);
+    key_down_sym_repeat(&s, 38u, 'C', 'C', true);
+    key_down_sym_repeat(&s, 38u, XKB_KEY_Q, 'Q', false);
     if (g_n != 6) return 1;
     if (g_ev[0].kind != EV_TEXT || g_ev[0].b != 0xE9) return 2;
     if (g_ev[1].kind != EV_TEXT || g_ev[1].b != 0x65E5) return 3;
     if (g_ev[2].kind != EV_TEXT || g_ev[2].b != 0x1F600) return 4;
     if (g_ev[3].kind != EV_KEY || g_ev[3].a != 32) return 5;
     if (g_ev[4].kind != EV_KEY || g_ev[4].a != 'c' || g_ev[4].mods != (MOD_PRIMARY | MOD_REPEAT)) return 6;
+    if (g_ev[0].mods != ui_text_key(30) || g_ev[4].b != 30) return 8;
     if (g_ev[5].kind != EV_QUIT) return 7;
     return 0;
 }

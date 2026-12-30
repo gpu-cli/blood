@@ -209,6 +209,8 @@ typedef struct LinuxShell {
     int32_t               rep_delay_ms;
     bool                  rep_active;
     uint32_t              rep_key;
+    uint32_t              mod_key; // evdev code of the modifier key that no EV_MODS has named yet, or 0
+    bool                  mod_down;
     uint64_t              rep_next_ns;
 
     // X11
@@ -344,7 +346,10 @@ UI_LINUX_INTERNAL void     compose_reset(LinuxShell *s);
 UI_LINUX_INTERNAL void     key_down(LinuxShell *s, uint32_t key);
 UI_LINUX_INTERNAL void     key_up_sym(LinuxShell *s, uint32_t key, xkb_keysym_t sym);
 UI_LINUX_INTERNAL void     key_up(LinuxShell *s, uint32_t key);
-UI_LINUX_INTERNAL void     key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat);
+UI_LINUX_INTERNAL void     key_down_sym_repeat(LinuxShell *s, uint32_t key, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat);
+UI_LINUX_INTERNAL void     push_mods(LinuxShell *s, uint32_t mods);
+UI_LINUX_INTERNAL void     note_mod_key(LinuxShell *s, uint32_t key, bool down);
+UI_LINUX_INTERNAL bool     flush_mod_key(LinuxShell *s, uint32_t mods);
 UI_LINUX_INTERNAL void     key_down_repeat(LinuxShell *s, uint32_t key, bool is_repeat);
 #if UI_LINUX_HAS_TEXT_INPUT
 UI_LINUX_INTERNAL bool     ui_linux_ime_queue_commit_locked(LinuxShell *s, const uint8_t *bytes,

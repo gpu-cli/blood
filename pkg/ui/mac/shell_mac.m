@@ -1490,6 +1490,31 @@ static _Thread_local bool     tl_test_ime_skip_saw_repeat = false;
 
 static uint32_t translate_mods(NSEventModifierFlags flags);
 
+// Whether the modifier key of a FlagsChanged event is down now. Each side of a pair has a bit of its
+// own (IOLLEvent.h's NX_DEVICE*KEYMASK), so releasing one Command while the other is held is a
+// release. An event made without those bits tells only that one of the pair is down.
+static bool modifier_is_down(NSEvent *e) {
+    static const struct { uint16_t key; uint32_t side, pair; NSEventModifierFlags any; } keys[] = {
+        { kVK_Shift,        0x0002u, 0x0006u, NSEventModifierFlagShift },
+        { kVK_RightShift,   0x0004u, 0x0006u, NSEventModifierFlagShift },
+        { kVK_Control,      0x0001u, 0x2001u, NSEventModifierFlagControl },
+        { kVK_RightControl, 0x2000u, 0x2001u, NSEventModifierFlagControl },
+        { kVK_Option,       0x0020u, 0x0060u, NSEventModifierFlagOption },
+        { kVK_RightOption,  0x0040u, 0x0060u, NSEventModifierFlagOption },
+        { kVK_Command,      0x0008u, 0x0018u, NSEventModifierFlagCommand },
+        { kVK_RightCommand, 0x0010u, 0x0018u, NSEventModifierFlagCommand },
+        { kVK_CapsLock,     0u,      0u,      NSEventModifierFlagCapsLock },
+        { kVK_Function,     0u,      0u,      NSEventModifierFlagFunction },
+    };
+    NSEventModifierFlags flags = e.modifierFlags;
+    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+        if (keys[i].key != e.keyCode) continue;
+        if ((flags & keys[i].any) == 0) return false;
+        return (flags & keys[i].pair) == 0 || (flags & keys[i].side) != 0;
+    }
+    return false;
+}
+
 // Maps standard Edit menu responder actions to the EV_KEY chords Blood handles for keyboard
 // shortcuts (shared by action dispatch and NSUserInterfaceValidations).
 static bool ui_edit_action_key(SEL action, uint32_t *mods_out, int32_t *ch_out, int32_t *kc_out) {
@@ -4145,7 +4170,7 @@ static uint64_t blood_ui_poll_impl(
                             // function keys (F1, Home, ...) are not text.
                             uint32_t ch = first_scalar(e.characters);
                             if (is_printable_key_scalar(ch)) {
-                                inbox_push(dst, (HostEvent){ .kind = 8u, .mods = key_mods, .b = (int32_t)ch, .t_ns = ts });
+                                inbox_push(dst, (HostEvent){ .kind = 8u, .mods = key_mods | ui_text_key(hw_kc), .b = (int32_t)ch, .t_ns = ts });
                             }
                         }
                     } else if (t == NSEventTypeKeyUp) {
@@ -4170,7 +4195,7 @@ static uint64_t blood_ui_poll_impl(
                         }
                     } else if (t == NSEventTypeFlagsChanged) {
                         uint32_t mods = translate_mods(e.modifierFlags);
-                        inbox_push(dst, (HostEvent){ .kind = UI_EV_MODS, .mods = mods, .a = 0, .b = 0, .t_ns = ts });
+                        inbox_push(dst, (HostEvent){ .kind = UI_EV_MODS, .mods = mods, .a = modifier_is_down(e) ? 1 : 0, .b = (int32_t)e.keyCode, .t_ns = ts });
                     } else {
                         end_shell_borrow(dst);
                         dst = NULL;
@@ -7468,7 +7493,7 @@ bool ui_shell_test_ime_repeat(void) {
         }
         if (ok) {
             ev = (HostEvent){ 0 };
-            if (!ime_repeat_find_kind(h, 8u, &ev) || ev.mods != 0u || ev.b != 'j') {
+            if (!ime_repeat_find_kind(h, 8u, &ev) || ev.mods != ui_text_key(38) || ev.b != 'j') {
                 fprintf(stderr, "ime_repeat failed: inactive press j kind=%u mods=%u b=%d\n",
                         ev.kind, ev.mods, ev.b);
                 ok = false;
@@ -7480,7 +7505,7 @@ bool ui_shell_test_ime_repeat(void) {
         }
         if (ok) {
             ev = (HostEvent){ 0 };
-            if (!ime_repeat_find_kind(h, 8u, &ev) || ev.mods != UI_MOD_REPEAT || ev.b != 'j') {
+            if (!ime_repeat_find_kind(h, 8u, &ev) || ev.mods != (UI_MOD_REPEAT | ui_text_key(38)) || ev.b != 'j') {
                 fprintf(stderr, "ime_repeat failed: inactive repeat j kind=%u mods=%u b=%d\n",
                         ev.kind, ev.mods, ev.b);
                 ok = false;

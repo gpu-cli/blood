@@ -1970,7 +1970,9 @@ test "ui_win_repeat_mod classifies fresh, repeat, and KF_UP LPARAM bits" {
         let rm: str = win_c[rm_ix..rm_end].clone()
         assert rm.contains("((lparam_bits & ((1uLL << 30) | (1uLL << 31))) == (1uLL << 30)) ? UI_MOD_REPEAT : 0u")
         assert win_c.contains("return ui_win_repeat_mod((uint64_t)(uintptr_t)lp);")
-        assert std.text.count(win_c, ".mods = mods | win_repeat_mod(lp),") == 4u64
+        assert std.text.count(win_c, ".mods = mods | win_repeat_mod(lp),") == 2u64
+        // Typed text says as well which key it came from.
+        assert std.text.count(win_c, ".mods = mods | win_repeat_mod(lp) | win_text_key(lp),") == 2u64
         let wo_ix = win_c.find("static inline bool ui_win_wrong_owner_thread(bool headless, uint32_t owner_tid, uint32_t cur_tid) {") ?? 0
         let wo_end = win_c.find("// 3. blood_ui_close") ?? 0
         assert wo_ix > 0 && wo_end > wo_ix
@@ -2529,6 +2531,25 @@ int main(void) {
         if (evs[i].kind == 8u) texts++;
     }
     if (keys != 1 || texts != 0) { printf("FAIL 6 k=%d t=%d\n", keys, texts); blood_ui_close(host); return 15; }
+
+    // 7. Text names the key that typed it, and a modifier names itself, down once and up.
+    PostMessageW(hwnd, WM_CHAR, 'a', (LPARAM)0x001E0001uLL);
+    PostMessageW(hwnd, WM_CHAR, 'b', 0);
+    PostMessageW(hwnd, WM_KEYDOWN, VK_CONTROL, (LPARAM)0x011D0001uLL);
+    PostMessageW(hwnd, WM_KEYDOWN, VK_CONTROL, (LPARAM)((1uLL << 30) | 0x011D0001uLL));
+    PostMessageW(hwnd, WM_KEYUP, VK_CONTROL, (LPARAM)((1uLL << 30) | (1uLL << 31) | 0x011D0001uLL));
+    n = blood_ui_poll(host, 50uLL, evs, 128uLL);
+    uint32_t typed[2] = { 0u, 0u };
+    int32_t downs[2] = { -1, -1 }, places[2] = { 0, 0 };
+    int tn = 0, mn = 0;
+    for (uint64_t i = 0u; i < n; i++) {
+        if (evs[i].kind == 8u) { if (tn < 2) typed[tn] = evs[i].mods >> UI_TEXT_KEY_SHIFT; tn++; }
+        if (evs[i].kind == UI_EV_MODS) { if (mn < 2) { downs[mn] = evs[i].a; places[mn] = evs[i].b; } mn++; }
+    }
+    if (tn != 2 || typed[0] != 0x1Fu || typed[1] != 0u || mn != 2 || downs[0] != 1 || downs[1] != 0
+        || places[0] != 0x11D || places[1] != 0x11D) {
+        printf("FAIL 7 t=%d %x %x m=%d\n", tn, typed[0], typed[1], mn); blood_ui_close(host); return 16;
+    }
 
     blood_ui_close(host);
     puts("win_wm_char_space: ok");
