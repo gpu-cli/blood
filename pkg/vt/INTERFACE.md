@@ -322,7 +322,8 @@ pub fn build_snapshot_into(t: Terminal, mut out: Snapshot)
      `CSI > flags u` (push), `CSI < n u` (pop, default 1), `CSI = flags ; mode u` (set, default mode 1=Replace),
      `CSI ? u` (reply `CSI ? <flags> u`), using `s.kitty`.
   4. `CSI ? 996 n` (color scheme DSR reply via `encode_color_scheme_report_into`),
-     `CSI 14 t` (reply `CSI 4 ; h ; w t` when `pixel_size` is `.Some`), `CSI 18 t` (reply `CSI 8 ; rows ; cols t`).
+     `CSI 14 t` (reply `CSI 4 ; h ; w t` when `pixel_size` is `.Some`), `CSI 16 t` (reply `CSI 6 ; h ; w t`, one cell, when each side
+     has a whole pixel), `CSI 18 t` (reply `CSI 8 ; rows ; cols t`).
   5. `OSC 4` (palette query/set), `OSC 10/11/12` (fg/bg/cursor query/set), `OSC 104/110/111/112` (reset),
      echoing `term` (`\x07` for `.Bel`, `\x1b\\` for `.St`) with `rgb:rrrr/gggg/bbbb` replies and emitting
      `Event.PaletteChanged { target, color: .Some(rgb) | .None }`.
