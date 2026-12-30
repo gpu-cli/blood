@@ -1174,9 +1174,12 @@ static xcb_visualid_t x11_argb_visual(xcb_screen_t *screen) {
 }
 
 static bool x11_create_window(LinuxShell *s, xcb_screen_t *scr, uint32_t events, bool override_redirect, xcb_visualid_t argb) {
-    uint32_t mask = XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK;
+    // Without a background the server leaves what is there until the first frame covers it. With one it
+    // paints the window black whenever it is mapped or uncovered, and that shows until the next frame.
+    uint32_t mask = (argb ? XCB_CW_BACK_PIXEL : XCB_CW_BACK_PIXMAP) | XCB_CW_EVENT_MASK;
     xcb_create_window_value_list_t attrs = {
-        .background_pixel = argb ? 0 : scr->black_pixel,
+        .background_pixmap = XCB_BACK_PIXMAP_NONE,
+        .background_pixel = 0,
         .border_pixel = 0,
         .override_redirect = override_redirect,
         .event_mask = events,

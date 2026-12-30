@@ -9864,6 +9864,8 @@ static uint32_t g_rm_words = 0u;
 static bool g_rm_null = false;
 static uint16_t g_created_w = 0u;
 static uint16_t g_created_h = 0u;
+static uint32_t g_created_mask = 0u;
+static xcb_create_window_value_list_t g_created_attrs;
 static xcb_window_t g_rm_win = XCB_WINDOW_NONE;
 
 xcb_get_property_cookie_t xcb_get_property(
@@ -9905,11 +9907,19 @@ uint32_t xcb_generate_id(xcb_connection_t *) { return 42u; }
 xcb_void_cookie_t xcb_create_window_aux_checked(
     xcb_connection_t *, uint8_t, xcb_window_t, xcb_window_t,
     int16_t, int16_t, uint16_t w, uint16_t h, uint16_t, uint16_t,
-    xcb_visualid_t, uint32_t, const xcb_create_window_value_list_t *
+    xcb_visualid_t, uint32_t mask, const xcb_create_window_value_list_t *attrs
 ) {
     g_created_w = w;
     g_created_h = h;
+    g_created_mask = mask;
+    g_created_attrs = *attrs;
     return (xcb_void_cookie_t){ .sequence = 2u };
+}
+
+xcb_void_cookie_t xcb_create_colormap_checked(
+    xcb_connection_t *, uint8_t, xcb_colormap_t, xcb_window_t, xcb_visualid_t
+) {
+    return (xcb_void_cookie_t){ .sequence = 3u };
 }
 
 xcb_generic_error_t *xcb_request_check(xcb_connection_t *, xcb_void_cookie_t) { return NULL; }
@@ -10008,6 +10018,13 @@ int main(void) {
     sh.w_pt = 16384u; sh.h_pt = 16384u; sh.scale = 4.0f;
     assert(x11_create_window(&sh, &scr, 0u, false, XCB_NONE));
     assert(g_created_w == 65535u && g_created_h == 65535u);
+    // No background: the server would paint it before the first frame, and black is what a person saw.
+    assert((g_created_mask & (XCB_CW_BACK_PIXMAP | XCB_CW_BACK_PIXEL)) == XCB_CW_BACK_PIXMAP);
+    assert(g_created_attrs.background_pixmap == XCB_BACK_PIXMAP_NONE);
+    // A window with its own transparency starts transparent.
+    assert(x11_create_window(&sh, &scr, 0u, false, 44u));
+    assert((g_created_mask & (XCB_CW_BACK_PIXMAP | XCB_CW_BACK_PIXEL)) == XCB_CW_BACK_PIXEL);
+    assert(g_created_attrs.background_pixel == 0u);
     return 0;
 }
 "##
