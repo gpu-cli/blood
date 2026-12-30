@@ -470,6 +470,20 @@ priv fn note_scrollbar_scroll(mut state: PaneState, now_ns: u64) {
     state.scrollbar = .Fading { shown_at_ns: now_ns, last_step_ns: now_ns, alpha: 1.0 }
 }
 
+/// Moves the view the way an unforwarded wheel does: the scrollbar and its prompt marks show, and fade
+/// again. For a host's own keys. Nothing is sent to the program, whatever its mouse mode, and a view
+/// that is already there changes nothing. The alternate screen has no history to move through.
+pub fn PaneState.scroll_view(mut state: PaneState, to: vt.ScrollTarget, now_ns: u64) {
+    let before = state.term.viewport_offset()
+    state.term.scroll(to)
+    if state.term.viewport_offset() != before {
+        state.hover = .None
+        note_scrollbar_scroll(mut state, now_ns)
+        state.compress_pending = true
+        se_request_snapshot(mut state)
+    }
+}
+
 priv fn scrollbar_scroll_to_thumb_top(mut state: PaneState, geometry: ScrollbarGeometry, desired_top: f32) {
     let travel = scrollbar_travel(geometry.track_height, geometry.thumb_height)
     if !(travel > 0.0) || !std.f32.is_finite(desired_top) {
@@ -3814,14 +3828,7 @@ pub fn PaneState.handle_input(
                 }
                 return
             }
-            let before: u64 = state.term.viewport_offset()
-            state.term.scroll(vt.ScrollTarget.Delta(clamped))
-            if state.term.viewport_offset() != before {
-                state.hover = .None
-                note_scrollbar_scroll(mut state, now_ns)
-                state.compress_pending = true
-                se_request_snapshot(mut state)
-            }
+            state.scroll_view(.Delta(clamped), now_ns)
         }
         .Resize { width_pt, height_pt } => {
             se_handle_resize(mut state, width_pt, height_pt, now_ns)
