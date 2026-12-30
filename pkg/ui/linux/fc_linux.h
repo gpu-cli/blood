@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
 #include <strings.h>
 
 static inline bool ui_fc_name_matches(FcPattern *m, const char *object, const char *want) {
@@ -65,6 +66,29 @@ static inline bool ui_fc_find_family(
     return ok;
 }
 
+// Matches the italic or oblique face of a generic alias. Fontconfig ranks the family above the
+// slant, so a family without such a face answers with its upright one, which counts as none.
+static inline bool ui_fc_find_italic(
+    const char *generic, int weight, char *path, size_t cap, int *index_out, size_t *len_out
+) {
+    FcPattern *pat = FcPatternBuild(NULL, FC_FAMILY, FcTypeString, (const FcChar8 *)generic,
+                                    FC_WEIGHT, FcTypeInteger, weight,
+                                    FC_SLANT, FcTypeInteger, FC_SLANT_ITALIC, (char *)NULL);
+    if (!pat) return false;
+    FcConfigSubstitute(NULL, pat, FcMatchPattern);
+    FcDefaultSubstitute(pat);
+    FcResult res = FcResultNoMatch;
+    FcPattern *m = FcFontMatch(NULL, pat, &res);
+    int slant = FC_SLANT_ROMAN;
+    bool ok = res == FcResultMatch && m != NULL &&
+              FcPatternGetInteger(m, FC_SLANT, 0, &slant) == FcResultMatch &&
+              slant != FC_SLANT_ROMAN &&
+              ui_fc_copy_file(m, path, cap, index_out, len_out);
+    if (m) FcPatternDestroy(m);
+    FcPatternDestroy(pat);
+    return ok;
+}
+
 // Omits FcConfigSubstitute(..., FcMatchPattern) so pattern rules cannot inject a default FC_FAMILY
 // that outranks FC_POSTSCRIPT_NAME, while keeping FcDefaultSubstitute + FcFontMatch ranking
 // (FC_FONTVERSION, FC_VARIABLE=false, FC_ORDER). Rejects FC_VARIABLE=true masters even
@@ -96,6 +120,7 @@ static inline bool ui_fc_find_postscript(
 // Resolves a non-path face spec: bare generic alias ("monospace", "sans-serif", "serif",
 // "system-ui") first so a literal PostScript name such as "Monospace" cannot shadow it and ignore
 // 'weight' (and to skip two extra queries), then exact family, then exact PostScript name.
+// A generic alias may end in ":italic"; no other ending is understood.
 static inline bool ui_fc_resolve_name(
     const char *name, int weight, char *path, size_t cap, int *index_out, size_t *len_out
 ) {
@@ -103,6 +128,9 @@ static inline bool ui_fc_resolve_name(
     for (size_t i = 0; i < 4u; i++) {
         if (strcasecmp(name, generics[i]) == 0)
             return ui_fc_find_family(generics[i], weight, false, path, cap, index_out, len_out);
+        size_t n = strlen(generics[i]);
+        if (strncasecmp(name, generics[i], n) == 0 && strcasecmp(name + n, ":italic") == 0)
+            return ui_fc_find_italic(generics[i], weight, path, cap, index_out, len_out);
     }
     return ui_fc_find_family(name, weight, true, path, cap, index_out, len_out) ||
            ui_fc_find_postscript(name, path, cap, index_out, len_out);
