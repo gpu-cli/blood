@@ -5051,6 +5051,7 @@ struct xkb_state {
 
 typedef struct LinuxShell {
     struct xkb_state *xkb_st;
+    bool app_chords;
 } LinuxShell;
 
 static xkb_keysym_t xkb_state_key_get_one_sym(struct xkb_state *st, uint32_t key) {
@@ -7053,6 +7054,14 @@ int main(void) {
             check_state(x11, nl[i].ev, nl[i].raw, nl[i].locked, nl[i].grp, false,
                         nl[i].kind, nl[i].mods, nl[i].val);
         }
+        // A window opened with UI_WINDOW_APP_CHORDS gets the shell's own chords as keys.
+        set_layout("us", NULL, NULL);
+        s.app_chords = true;
+        check(x11, 16u, CT, false, EV_KEY, MP, 'q');
+        check(x11, 87u, 0u, false, EV_KEY, 0u, UI_KEY_F11);
+        check(x11, 33u, CT | SU, false, EV_KEY, MP | MU, 'f');
+        s.app_chords = false;
+        check(x11, 16u, CT, false, EV_QUIT, 0u, 0);
     }
     xkb_state_unref(s.xkb_st);
     xkb_keymap_unref(s.xkb_map);
@@ -9226,7 +9235,7 @@ typedef uint32_t xkb_keysym_t;
 #define XKB_KEY_F11 0xFFBEu
 #define XKB_KEY_space 0x20u
 struct xkb_state { uint32_t mods; };
-typedef struct LinuxShell { struct xkb_state *xkb_st; } LinuxShell;
+typedef struct LinuxShell { struct xkb_state *xkb_st; bool app_chords; } LinuxShell;
 static uint32_t xkb_mods(struct xkb_state *st) { return st ? st->mods : 0u; }
 static uint32_t linux_key_event_mods(uint32_t m, bool r) { return r ? (m | MOD_REPEAT) : m; }
 static uint64_t mono_ns(void) { return 1uLL; }
@@ -9243,7 +9252,7 @@ static void push(LinuxShell *s, HostEvent ev) { (void)s; if (g_n < 16) g_ev[g_n+
         ksrc.push(r##"
 int main(void) {
     struct xkb_state st = { 0u };
-    LinuxShell s = { &st };
+    LinuxShell s = { &st, false };
     key_down_sym_repeat(&s, 0xE9u, 0xE9u, false);
     key_down_sym_repeat(&s, 0x10065E5u, 0x65E5u, false);
     key_down_sym_repeat(&s, 0x101F600u, 0x1F600u, false);

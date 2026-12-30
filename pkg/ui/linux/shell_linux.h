@@ -109,6 +109,7 @@ typedef struct LinuxShell {
     bool          no_key;
     bool          ignores_mouse;
     bool          activating;
+    bool          app_chords; // the app takes Ctrl+Q, F11 and Ctrl+Super+F itself
     uint64_t      next_tick_ns;
     char          title[256];
 
