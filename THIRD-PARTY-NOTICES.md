@@ -31,6 +31,14 @@ Project Wycheproof.
 - Licensed under the Apache License, Version 2.0 (text below)
 - Source: <https://github.com/C2SP/wycheproof>
 
+## ngtcp2 — MIT License
+
+`pkg/quic/ngtcp2/` holds the library part of ngtcp2 1.27.1 and its OpenSSL helper, unchanged.
+
+- Copyright (c) 2016 ngtcp2 contributors
+- Licensed under the MIT License; the full text is in [pkg/quic/ngtcp2/COPYING](pkg/quic/ngtcp2/COPYING)
+- Source: <https://github.com/ngtcp2/ngtcp2>
+
 ## Zstandard — BSD License
 
 The 4 KiB backward-DP match planner in `std/compress/deflate/encode/dp.blood` (`plan_longest`) and
