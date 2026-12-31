@@ -838,6 +838,8 @@ test "live Server flushes MAX_STREAMS after draining FIN-only remote uni streams
             let r = srv.stream_read(cid, sid, mut buf, 64)?
             assert r.bytes_read == 0u64 && r.fin
         }
+        // The next packet may have to wait for its turn, and this flush is the only one.
+        let _ = std.sys.Poll.wait(mut poller, mut poll_evs, .Some(20_000_000u64))?
         srv.flush_all()?
 
         let cr_dl = std.sys.Clock.now() + 5_000_000_000u64
