@@ -8,6 +8,8 @@
 /// `STOP_SENDING`, `CONNECTION_CLOSE`, key updates, and RFC 9221 unreliable datagrams) designed
 /// for direct HTTP/3 layering, and live UDP `Client` / `Server` endpoints over `std.sys.Net`.
 ///
+/// OpenSSL is looked for in `native/include` and `native/lib` beside this file first, and then where the system has it.
+///
 /// Trust boundary: `ffi` compiles `quic_shim.c` and links native `ngtcp2`, `ngtcp2_crypto_ossl`,
 /// `ssl`, and `crypto`, which execute as trusted native code with host process privileges.
 /// Consumers must explicitly opt in with `Dep { name: "quic", allow_ffi: true, caps: [.Net, .Clock] }`
@@ -115,9 +117,9 @@ Package {
                 "ngtcp2/crypto/shared.c",
                 "ngtcp2/crypto/ossl/ossl.c",
             ]
-            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2", "-Ingtcp2/lib/includes", "-Ingtcp2/crypto/includes", "-Ingtcp2/lib", "-Ingtcp2/crypto", "-DNGTCP2_STATICLIB", "-DHAVE_ARPA_INET_H", "-DHAVE_NETINET_IN_H", "-DHAVE_UNISTD_H", "-I/opt/homebrew/include", "-I/usr/local/include"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2", "-Ingtcp2/lib/includes", "-Ingtcp2/crypto/includes", "-Ingtcp2/lib", "-Ingtcp2/crypto", "-DNGTCP2_STATICLIB", "-DHAVE_ARPA_INET_H", "-DHAVE_NETINET_IN_H", "-DHAVE_UNISTD_H", "-Inative/include", "-I/opt/homebrew/include", "-I/usr/local/include"]
             libs: ["ssl", "crypto"]
-            ld_flags: ["-L/opt/homebrew/lib", "-L/usr/local/lib", "-Wl,-rpath,/opt/homebrew/lib"]
+            ld_flags: ["-Lnative/lib", "-L/opt/homebrew/lib", "-L/usr/local/lib", "-Wl,-rpath,/opt/homebrew/lib"]
         }
         linux: Link {
             c_sources: [
@@ -171,9 +173,9 @@ Package {
                 "ngtcp2/crypto/shared.c",
                 "ngtcp2/crypto/ossl/ossl.c",
             ]
-            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2", "-Ingtcp2/lib/includes", "-Ingtcp2/crypto/includes", "-Ingtcp2/lib", "-Ingtcp2/crypto", "-DNGTCP2_STATICLIB", "-DHAVE_ARPA_INET_H", "-DHAVE_NETINET_IN_H", "-DHAVE_UNISTD_H", "-I/usr/local/include"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2", "-Ingtcp2/lib/includes", "-Ingtcp2/crypto/includes", "-Ingtcp2/lib", "-Ingtcp2/crypto", "-DNGTCP2_STATICLIB", "-DHAVE_ARPA_INET_H", "-DHAVE_NETINET_IN_H", "-DHAVE_UNISTD_H", "-Inative/include", "-I/usr/local/include"]
             libs: ["ssl", "crypto"]
-            ld_flags: ["-L/usr/local/lib"]
+            ld_flags: ["-Lnative/lib", "-L/usr/local/lib"]
         }
     }
 }
