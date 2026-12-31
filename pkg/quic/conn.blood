@@ -113,6 +113,39 @@ pub fn ClientTlsCtx.new(config: ClientConfig) -> ClientTlsCtx needs { Native } f
     ClientTlsCtx { ptr, verify: config.verify }
 }
 
+/// Takes the caller's own finished OpenSSL context (`SSL_CTX*`) for both sides of mutual TLS: its keys,
+/// trust, group and callbacks. The caller keeps its reference. Refused unless the context is TLS 1.3
+/// only, demands the other side's certificate, and has no early data.
+///
+/// No name in a certificate is checked. Before any data counts, compare the other side's certificate
+/// with the one that is expected, through `Connection.tls_handle`.
+priv fn adopt_tls(ssl_ctx: u64, server: bool, alpn: Vec<str>) -> std.ffi.MutPtr<u8> needs { Native } fails { Error } {
+    let alpn_wire = encode_alpn_wire(alpn)?
+    let err_buf = std.bytes.Bytes.zeroed(256)
+    let err_len = std.ffi.CSize.from_u64(0)
+    let .Some(ptr) = Native.tls_adopt(
+        ssl_ctx,
+        if server { 1u32 } else { 0u32 },
+        alpn_wire.view_of(),
+        mut err_buf.slice_mut(0, 256),
+        mut err_len,
+    ) else {
+        let msg = err_bytes_to_str(err_buf.view_of(), err_len.to_u64(), "TLS context refused")
+        fail Error.TlsError { detail: msg }
+    }
+    ptr
+}
+
+/// A client context from the caller's own OpenSSL context. See `adopt_tls` for what it must have.
+pub fn ClientTlsCtx.adopt(ssl_ctx: u64, alpn: Vec<str>) -> ClientTlsCtx needs { Native } fails { Error } {
+    ClientTlsCtx { ptr: adopt_tls(ssl_ctx, false, alpn)?, verify: .VerifyPeer }
+}
+
+/// A server context from the caller's own OpenSSL context. See `adopt_tls` for what it must have.
+pub fn ServerTlsCtx.adopt(ssl_ctx: u64, alpn: Vec<str>) -> ServerTlsCtx needs { Native } fails { Error } {
+    ServerTlsCtx { ptr: adopt_tls(ssl_ctx, true, alpn)? }
+}
+
 /// Releases the native client TLS 1.3 context.
 pub fn ClientTlsCtx.close(move ctx: ClientTlsCtx) needs { Native } {
     let ClientTlsCtx { ptr, .. } = move ctx
@@ -163,8 +196,8 @@ priv fn client_reference(server_name: str, verify: VerifyMode) -> (std.bytes.Byt
         }
         0
     } else {
-        let name: tls.ServerName = tls.ServerName.parse(server_name) catch {
-            tls.BadServerName {} => fail Error.InvalidConfig { detail: "invalid server_name" }
+        let name = parse_server_name(server_name) catch {
+            BadServerName {} => fail Error.InvalidConfig { detail: "invalid server_name" }
         }
         match name {
             .Dns { name: dns } => { reference.push_str(dns); 0 }
@@ -490,6 +523,26 @@ pub fn Connection.is_closed(c: Connection) -> bool needs { Native } {
     let st = raw_status_zero()
     Native.conn_status(c.ptr, mut st)
     st.closed != 0u32
+}
+
+/// The connection's own `SSL*`, for reading the other side's certificate, or the server name while
+/// `wants_keys`. Never use it after `destroy`, and never read, write or shut down through it.
+pub fn Connection.tls_handle(c: Connection) -> u64 needs { Native } { Native.conn_tls(c.ptr) }
+
+/// Whether the handshake stands still because the context's certificate callback asked for time.
+pub fn Connection.wants_keys(c: Connection) -> bool needs { Native } { Native.conn_wants_keys(c.ptr) == 1i32 }
+
+/// Gives a server's handshake that stands still the keys of `tls`, such as those of the pair that the
+/// client's server name asks for.
+pub fn Connection.use_tls(mut c: Connection, tls: ServerTlsCtx) needs { Native } fails { Error } {
+    let rc = Native.conn_use_tls(c.ptr, tls.ptr)
+    if rc != BQ_OK { fail map_ffi_err(rc, 0) }
+}
+
+/// Goes on with a handshake that stood still, once the caller gave it keys.
+pub fn Connection.resume_handshake(mut c: Connection) needs { Native } fails { Error } {
+    let rc = Native.conn_resume(c.ptr)
+    if rc != BQ_OK { fail map_ffi_err(rc, 0) }
 }
 
 /// Returns the ALPN protocol selected during the TLS 1.3 handshake, if negotiated.
