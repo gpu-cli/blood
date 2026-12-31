@@ -65,6 +65,7 @@ priv struct RawTransportCfg {
     max_datagram_frame_size: u64,
     keep_alive_ns: u64,
     handshake_timeout_ns: u64,
+    max_ack_delay_ns: u64,
     cc_algo: u32,
     grease_quic_bit: u32,
 }
@@ -318,6 +319,10 @@ pub shareable extern service Native {
         mut out: RawEvent,
     ) -> i32 = "blood_quic_conn_next_event"
 
+    priv fn stream_waiting(conn: std.ffi.MutPtr<u8>, stream_id: i64, mut unsent: u64, mut unconfirmed: u64) -> i32 = "blood_quic_stream_waiting"
+
+    priv fn dgram_waiting(conn: std.ffi.MutPtr<u8>) -> u32 = "blood_quic_dgram_waiting"
+
     priv fn dgram_send(
         conn: std.ffi.MutPtr<u8>,
         data: [u8],
@@ -405,6 +410,9 @@ priv fn raw_addr_of(addr: std.sys.SocketAddr) -> RawAddr {
 /// invalid/unset sentinel (and forbids it for `max_idle_timeout`).
 priv const MAX_NGTCP2_DURATION_NS: u64 = std.u64.MAX - 1u64
 
+/// RFC 9000 §18.2: values of 2^14 ms and more are invalid.
+priv const MAX_ACK_DELAY_MS: u64 = 16_383u64
+
 priv fn ms_to_ngtcp2_duration(ms: u64) -> u64 {
     std.num.min(ms_to_ns_sat(ms), MAX_NGTCP2_DURATION_NS)
 }
@@ -428,6 +436,7 @@ priv fn raw_transport_cfg(cfg: TransportConfig) -> RawTransportCfg {
         max_datagram_frame_size: dgram_max,
         keep_alive_ns: ms_to_ngtcp2_duration(cfg.keep_alive_ms),
         handshake_timeout_ns: ms_to_ngtcp2_duration(cfg.handshake_timeout_ms),
+        max_ack_delay_ns: ms_to_ngtcp2_duration(std.num.min(cfg.max_ack_delay_ms, MAX_ACK_DELAY_MS)),
         cc_algo,
         grease_quic_bit: if cfg.grease_quic_bit { 1u32 } else { 0u32 },
     }

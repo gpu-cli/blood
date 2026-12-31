@@ -19,6 +19,10 @@ Zero bespoke cryptography and zero `std.Unsafe` in Blood code: TLS 1.3 handshake
    - Linear `Client` (`Client.connect`, `stream_write_all`, `stream_read_to_end`, `drive_once`, `flush`, `close`) and multi-connection `Server` (`Server.bind`, DCID demultiplexing across IPv4/IPv6, automatic `< 1200B` Initial filtering, automatic Version Negotiation, `drive_once`, `flush_all`, `close`).
    - Uses batched UDP syscalls (`sendmsg_x` / `recvmsg_x` on macOS, `sendmmsg` / `recvmmsg` on Linux) when backed by `std.sys.Net.Live` with standard MTU (`<= 2048B`), falling back transparently to `std.sys.Net.send_to` / `recv_from` on non-native layers or jumbo payloads.
 
+## Mutual TLS with a context of the caller
+
+`ClientTlsCtx.adopt` and `ServerTlsCtx.adopt` take a finished OpenSSL `SSL_CTX` that demands TLS 1.3, a certificate of the other side and no early data, and refuse any other. A server whose context stops in its certificate callback (`SSL_CTX_set_cert_cb`, below zero) can choose the keys by the name that was asked for: `Connection.wants_keys`, `use_tls`, `resume_handshake`. `Connection.tls_handle` gives the caller the certificate to compare. Nothing that arrived counts before the caller has compared it. The context must not be given to anything else after it was adopted.
+
 ## Building HTTP/3 on top
 
 [`pkg/http/h3`](../http/h3/README.md) is an HTTP/3 client and server built on this package. To write your own, build on either the sans-I/O `Connection` (for deterministic tests and custom reactors) or the live `Client` / `Server`:
@@ -45,11 +49,10 @@ Zero bespoke cryptography and zero `std.Unsafe` in Blood code: TLS 1.3 handshake
 
 `pkg/quic/package.blood` compiles `quic_shim.c` (`-std=c11 -Wall -Wextra -O2`) and links:
 
-- `libngtcp2` (`>= 1.16`, tested on `1.25.0`)
-- `libngtcp2_crypto_ossl`
+- ngtcp2 1.27.1 with its OpenSSL helper: comes with this package as source ([`ngtcp2/`](ngtcp2/README.md)) and is compiled in
 - OpenSSL `libssl` + `libcrypto` (`>= 3.5` with `SSL_set_quic_tls_cbs`, tested on OpenSSL `4.1.0`)
 
-On Apple Silicon macOS with Homebrew (`brew install libngtcp2 openssl`), headers and libraries under `/opt/homebrew/include` and `/opt/homebrew/lib` are searched automatically. On Linux, install `libngtcp2` (with OpenSSL crypto backend) and OpenSSL 3.5+ into `/usr/include` + `/usr/lib` or `/usr/local/include` + `/usr/local/lib`.
+On Apple Silicon macOS with Homebrew (`brew install openssl`), headers and libraries under `/opt/homebrew/include` and `/opt/homebrew/lib` are searched automatically. On Linux, OpenSSL is searched under `/usr/local`.
 
 ```sh
 # Check, lint, and run focused debug & release tests (isolated store DB):
@@ -65,7 +68,7 @@ BLOOD_JOBS=2 blood --db /tmp/blood-quic-db test --release pkg/quic/
 - **Safe defaults:** `ClientConfig.verify` defaults to `VerifyMode.VerifyPeer` and refuses empty `server_name`. `VerifyMode.InsecureSkipVerify` is an explicit opt-in for local test harnesses only. `ServerConfig.max_connections` defaults to `1024` (must be `>= 1`), `Server` advertises `disable_active_migration`, and unread server events drop oldest once `65_536` are queued.
 - **Current scope & limitations:**
   - Targets QUIC v1 (`0x00000001`) over macOS and Linux (Windows `Link` block and Wasm are not supported).
-  - Does not yet expose 0-RTT session resumption / early data, client certificates (mTLS), server Retry token issuance, or active client connection migration.
+  - Does not yet expose 0-RTT session resumption / early data, server Retry token issuance, or active client connection migration.
   - `Server` is single-socket, single-threaded event-driven (`drive_once`); callers needing multi-core accept scaling should run multiple `Server` instances or shard connections above `Connection`.
 - **Memory safety in `quic_shim.c`:** TX stream queues use fixed-address 64 KiB chunks recycled via a per-connection freelist so pointers held by `ngtcp2` until `acked_stream_data_offset` never move or dangle; completed streams are unlinked and freed once closed and drained.
 
