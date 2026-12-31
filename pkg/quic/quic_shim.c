@@ -117,6 +117,7 @@ typedef struct {
     uint64_t max_datagram_frame_size;
     uint64_t keep_alive_ns;
     uint64_t handshake_timeout_ns;
+    uint64_t max_ack_delay_ns;
     uint32_t cc_algo; /* 0 = Reno, 1 = Cubic, 2 = BBR */
     uint32_t grease_quic_bit;
 } bq_transport_cfg;
@@ -340,7 +341,11 @@ static void bq_tls_release(bq_tls_ctx *ctx) {
     uint64_t prev = atomic_fetch_sub_explicit(&ctx->refs, 1, memory_order_acq_rel);
     if (prev == 0) abort();
     if (prev == 1) {
-        if (ctx->ssl_ctx) SSL_CTX_free(ctx->ssl_ctx);
+        if (ctx->ssl_ctx) {
+            /* An adopted context may live on. It must not call back into what is freed here; without a protocol it lets nobody in. */
+            SSL_CTX_set_alpn_select_cb(ctx->ssl_ctx, NULL, NULL);
+            SSL_CTX_free(ctx->ssl_ctx);
+        }
         free(ctx->alpn_wire);
         free(ctx);
     }
@@ -1531,6 +1536,7 @@ static int bq_apply_settings_and_params(
 
     ngtcp2_transport_params_default(params);
     params->max_idle_timeout = cfg->max_idle_timeout_ns;
+    params->max_ack_delay = cfg->max_ack_delay_ns;
     params->initial_max_data = cfg->initial_max_data;
     params->initial_max_stream_data_bidi_local = cfg->initial_max_stream_data_bidi_local;
     params->initial_max_stream_data_bidi_remote = cfg->initial_max_stream_data_bidi_remote;
@@ -2504,7 +2510,8 @@ int32_t blood_quic_conn_wants_keys(void *ptr) {
 }
 
 /* Gives a server's handshake that stands still the keys of another context, which has to come from
- * `blood_quic_tls_adopt` as well. The connection keeps it. */
+ * `blood_quic_tls_adopt` as well. The connection keeps it. What the first context demanded of the other side still holds: OpenSSL
+ * takes the certificate, the key and the trust from the second one, but neither its verify mode nor its versions or groups. */
 int32_t blood_quic_conn_use_tls(void *ptr, void *tls_ctx) {
     bq_conn *c = (bq_conn *)ptr;
     bq_tls_ctx *next = (bq_tls_ctx *)tls_ctx;
@@ -2823,6 +2830,22 @@ int32_t blood_quic_conn_next_event(void *ptr, bq_event *out) {
         }
     }
     return 1;
+}
+
+/* What a stream still keeps: bytes that never left, and those the other side hasn't confirmed, which include them. */
+int32_t blood_quic_stream_waiting(void *ptr, int64_t stream_id, uint64_t *unsent, uint64_t *unconfirmed) {
+    bq_conn *c = (bq_conn *)ptr;
+    if (!c || !unsent || !unconfirmed || stream_id < 0) return BQ_ERR_INVALID_ARG;
+    bq_stream *s = bq_stream_find(c, stream_id);
+    if (!s) return BQ_ERR_STREAM_NOT_FOUND;
+    *unsent = (uint64_t)s->tx_unsent;
+    *unconfirmed = (uint64_t)s->tx_unacked;
+    return BQ_OK;
+}
+
+uint32_t blood_quic_dgram_waiting(void *ptr) {
+    bq_conn *c = (bq_conn *)ptr;
+    return c ? c->dgram_tx_count : 0u;
 }
 
 int32_t blood_quic_dgram_send(void *ptr, const uint8_t *data, size_t len) {
