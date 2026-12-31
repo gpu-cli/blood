@@ -118,6 +118,7 @@ typedef struct {
     uint64_t keep_alive_ns;
     uint64_t handshake_timeout_ns;
     uint64_t max_ack_delay_ns;
+    uint64_t max_probe_wait_ns;
     uint32_t cc_algo; /* 0 = Reno, 1 = Cubic, 2 = BBR */
     uint32_t grease_quic_bit;
 } bq_transport_cfg;
@@ -807,6 +808,9 @@ typedef struct {
     size_t ev_cap;
     size_t ev_head;
     size_t ev_len;
+
+    /* The longest interval between two probes while nothing is confirmed, or 0 */
+    uint64_t max_probe_wait_ns;
 } bq_conn;
 
 static bq_chunk *bq_chunk_alloc(bq_conn *c, size_t hint_bytes) {
@@ -1801,6 +1805,7 @@ void *blood_quic_conn_client_new(
     if (cfg->keep_alive_ns > 0) {
         ngtcp2_conn_set_keep_alive_timeout(c->conn, cfg->keep_alive_ns);
     }
+    c->max_probe_wait_ns = cfg->max_probe_wait_ns;
     return c;
 }
 
@@ -1924,6 +1929,7 @@ void *blood_quic_conn_server_new(
     if (cfg->keep_alive_ns > 0) {
         ngtcp2_conn_set_keep_alive_timeout(c->conn, cfg->keep_alive_ns);
     }
+    c->max_probe_wait_ns = cfg->max_probe_wait_ns;
 
     /* Immediately feed the Initial packet that opened the connection */
     ngtcp2_pkt_info pi;
@@ -2324,11 +2330,15 @@ uint64_t blood_quic_conn_expiry(void *ptr) {
     return ngtcp2_conn_get_expiry2(c->conn);
 }
 
+/* In quic_probe.c, which alone knows ngtcp2's own structures. */
+void bq_bound_probe_wait(ngtcp2_conn *conn, uint64_t most_ns, uint64_t now_ns);
+
 int32_t blood_quic_conn_handle_expiry(void *ptr, uint64_t now_ns) {
     bq_conn *c = (bq_conn *)ptr;
     if (!c || !c->conn) return BQ_ERR_INVALID_ARG;
     if (bq_transport_error(c) != BQ_OK) return bq_transport_error(c);
     int rv = ngtcp2_conn_handle_expiry(c->conn, now_ns);
+    if (rv == 0 && c->max_probe_wait_ns) bq_bound_probe_wait(c->conn, c->max_probe_wait_ns, now_ns);
     if (bq_transport_error(c) != BQ_OK) return bq_transport_error(c);
     if (rv == NGTCP2_ERR_IDLE_CLOSE || rv == NGTCP2_ERR_HANDSHAKE_TIMEOUT) {
         if (!c->closed_event_emitted) {
