@@ -65,6 +65,7 @@ priv struct RawTransportCfg {
     keep_alive_ns: u64,
     handshake_timeout_ns: u64,
     max_ack_delay_ns: u64,
+    max_probe_wait_ns: u64,
     cc_algo: u32,
     grease_quic_bit: u32,
 }
@@ -436,6 +437,7 @@ priv fn raw_transport_cfg(cfg: TransportConfig) -> RawTransportCfg {
         keep_alive_ns: ms_to_ngtcp2_duration(cfg.keep_alive_ms),
         handshake_timeout_ns: ms_to_ngtcp2_duration(cfg.handshake_timeout_ms),
         max_ack_delay_ns: ms_to_ngtcp2_duration(std.num.min(cfg.max_ack_delay_ms, MAX_ACK_DELAY_MS)),
+        max_probe_wait_ns: ms_to_ngtcp2_duration(cfg.max_probe_wait_ms),
         cc_algo,
         grease_quic_bit: if cfg.grease_quic_bit { 1u32 } else { 0u32 },
     }

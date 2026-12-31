@@ -400,6 +400,48 @@ test "RFC 9002 loss recovery retransmits dropped packets via handle_expiry and i
     }
 }
 
+/// How long after five seconds without a path the first packet goes out that can be answered, and the longest pause before it.
+priv fn back_after(max_probe_wait_ms: u64) -> (u64, u64) needs { Native, std.r#test.Asserts } fails { Error } {
+    let tr = TransportConfig { max_probe_wait_ms }
+    let cli_tls = ClientTlsCtx.new(test_client_cfg(tr.clone(), ["h3"]))?
+    defer cli_tls.close()
+    let srv_tls = ServerTlsCtx.new(test_server_cfg(tr.clone(), ["h3"]))?
+    defer srv_tls.close()
+    let now: u64 = 1_000_000_000u64
+    let (cli, srv) = handshake_pair(cli_tls, srv_tls, "localhost", tr.clone(), mut now)?
+    defer cli.destroy()
+    defer srv.destroy()
+
+    // More than may be under way, so nothing new can leave.
+    let sid = cli.open_uni_stream()?
+    let much = std.bytes.Bytes.zeroed(500_000)
+    let _ = cli.stream_write(sid, much.view_of(), false)?
+    let (gone, last, longest) = (now, now, 0u64)
+    let pkt = std.bytes.Bytes.new()
+    let first = loop {
+        let any = false
+        loop {
+            pkt.clear()
+            if cli.write_packet(mut pkt, now)? == 0 { break }
+            any = true
+        }
+        if any { longest = std.num.max(longest, now - last); last = now; if now >= gone + 5_000_000_000u64 { break now - gone - 5_000_000_000u64 } }
+        let .Some(exp) = cli.next_expiry_ns() else { assert false; break 0u64 }
+        now = std.num.max(now + 1_000u64, exp)
+        cli.handle_expiry(now)?
+    }
+    (first, longest)
+}
+
+test "probes to a path that is gone wait no longer than the bound" {
+    provide { Native } {
+        let (first, longest) = back_after(0)?
+        assert first > 1_000_000_000u64 && longest > 3_000_000_000u64
+        let (soon, short) = back_after(500)?
+        assert soon <= 500_000_000u64 && short <= 500_000_000u64 && short > 100_000_000u64
+    }
+}
+
 test "RFC 9000 s.4.6 MAX_STREAMS replenishment allows opening streams beyond initial concurrency limit" {
     provide { Native } {
         let tr = TransportConfig {
