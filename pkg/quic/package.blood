@@ -10,18 +10,18 @@
 ///
 /// Trust boundary: `ffi` compiles `quic_shim.c` and links native `ngtcp2`, `ngtcp2_crypto_ossl`,
 /// `ssl`, and `crypto`, which execute as trusted native code with host process privileges.
-/// Consumers must explicitly opt in with `Dep { name: "quic", allow_ffi: true, caps: [.Net, .Clock, .Fs] }`
+/// Consumers must explicitly opt in with `Dep { name: "quic", allow_ffi: true, caps: [.Net, .Clock] }`
 /// and wire `provide { quic.Native }` at a root.
 Package {
     name: "quic"
     src: "."
-    caps: [.Net, .Clock, .Fs]
+    caps: [.Net, .Clock]
     test_caps: [.Scheduler]
-    deps: [Dep { name: "tls", caps: [.Fs] }]
     ffi: Ffi {
         symbols: [
             "blood_quic_tls_client_new",
             "blood_quic_tls_server_new",
+            "blood_quic_tls_adopt",
             "blood_quic_tls_free",
             "blood_quic_conn_client_new",
             "blood_quic_conn_server_new",
@@ -38,6 +38,10 @@ Package {
             "blood_quic_conn_stats",
             "blood_quic_conn_remote_params",
             "blood_quic_conn_remote_addr",
+            "blood_quic_conn_tls",
+            "blood_quic_conn_wants_keys",
+            "blood_quic_conn_use_tls",
+            "blood_quic_conn_resume",
             "blood_quic_conn_key_update",
             "blood_quic_conn_scids",
             "blood_quic_stream_open",

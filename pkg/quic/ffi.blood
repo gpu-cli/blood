@@ -162,6 +162,14 @@ pub shareable extern service Native {
         mut err_len: std.ffi.CSize,
     ) -> Option<std.ffi.MutPtr<u8>> = "blood_quic_tls_server_new"
 
+    priv fn tls_adopt(
+        ssl_ctx: u64,
+        is_server: u32,
+        alpn_wire: [u8],
+        mut err_buf: [u8],
+        mut err_len: std.ffi.CSize,
+    ) -> Option<std.ffi.MutPtr<u8>> = "blood_quic_tls_adopt"
+
     priv fn tls_free(tls_ctx: std.ffi.MutPtr<u8>) = "blood_quic_tls_free"
 
     priv fn conn_client_new(
@@ -238,6 +246,14 @@ pub shareable extern service Native {
     priv fn conn_remote_params(conn: std.ffi.MutPtr<u8>, mut out: RawRemoteParams) -> i32 = "blood_quic_conn_remote_params"
 
     priv fn conn_remote_addr(conn: std.ffi.MutPtr<u8>, mut out: RawAddr) -> i32 = "blood_quic_conn_remote_addr"
+
+    priv fn conn_tls(conn: std.ffi.MutPtr<u8>) -> u64 = "blood_quic_conn_tls"
+
+    priv fn conn_wants_keys(conn: std.ffi.MutPtr<u8>) -> i32 = "blood_quic_conn_wants_keys"
+
+    priv fn conn_use_tls(conn: std.ffi.MutPtr<u8>, tls_ctx: std.ffi.MutPtr<u8>) -> i32 = "blood_quic_conn_use_tls"
+
+    priv fn conn_resume(conn: std.ffi.MutPtr<u8>) -> i32 = "blood_quic_conn_resume"
 
     priv fn conn_key_update(conn: std.ffi.MutPtr<u8>, now_ns: u64) -> i32 = "blood_quic_conn_key_update"
 
