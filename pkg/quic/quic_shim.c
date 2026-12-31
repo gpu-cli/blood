@@ -622,6 +622,58 @@ fail:
     return NULL;
 }
 
+/*
+ * Takes a finished SSL_CTX of the caller: its keys, trust, group and callbacks stay as they are, and
+ * the caller keeps its own reference. Refused unless it is TLS 1.3 only, demands a certificate of the
+ * other side, and offers no early data. ALPN is set here. The names in certificates are not checked:
+ * the caller compares the other side's certificate through `blood_quic_conn_tls`.
+ */
+void *blood_quic_tls_adopt(
+    uint64_t ssl_ctx,
+    uint32_t is_server,
+    const uint8_t *alpn_wire,
+    size_t alpn_len,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len
+) {
+    if (err_len) *err_len = 0;
+    if (bq_ensure_init() != 0) {
+        bq_set_err(err_buf, err_cap, err_len, "ngtcp2_crypto_ossl_init failed");
+        return NULL;
+    }
+    SSL_CTX *given = (SSL_CTX *)(uintptr_t)ssl_ctx;
+    const int both = SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT;
+    if (!given || !alpn_wire || alpn_len == 0 || alpn_len > 65535u ||
+        SSL_CTX_get_min_proto_version(given) != TLS1_3_VERSION ||
+        (SSL_CTX_get_verify_mode(given) & both) != both || SSL_CTX_get_max_early_data(given) != 0) {
+        bq_set_err(err_buf, err_cap, err_len, "the TLS context is not mutual TLS 1.3 without early data");
+        return NULL;
+    }
+    bq_tls_ctx *ctx = (bq_tls_ctx *)calloc(1, sizeof(*ctx));
+    uint8_t *alpn = (uint8_t *)malloc(alpn_len);
+    if (!ctx || !alpn || SSL_CTX_up_ref(given) != 1) {
+        free(ctx);
+        free(alpn);
+        bq_set_err(err_buf, err_cap, err_len, "out of memory");
+        return NULL;
+    }
+    atomic_init(&ctx->refs, 1);
+    ctx->ssl_ctx = given;
+    ctx->is_server = is_server ? 1u : 0u;
+    memcpy(alpn, alpn_wire, alpn_len);
+    ctx->alpn_wire = alpn;
+    ctx->alpn_wire_len = alpn_len;
+    if (is_server) {
+        SSL_CTX_set_alpn_select_cb(given, bq_alpn_select_cb, ctx);
+    } else if (SSL_CTX_set_alpn_protos(given, alpn_wire, (unsigned int)alpn_len) != 0) {
+        bq_set_ossl_err(err_buf, err_cap, err_len, "SSL_CTX_set_alpn_protos failed");
+        bq_tls_release(ctx);
+        return NULL;
+    }
+    return ctx;
+}
+
 void blood_quic_tls_free(void *tls_ctx) {
     bq_tls_release((bq_tls_ctx *)tls_ctx);
 }
@@ -2302,7 +2354,13 @@ int32_t blood_quic_conn_close(
     }
     ngtcp2_ccerr ccerr;
     ngtcp2_ccerr_default(&ccerr);
-    ngtcp2_ccerr_set_application_error(&ccerr, app_code, reason, reason_len);
+    /* The other side learns why a handshake was refused, as on any TLS connection. */
+    uint8_t alert = c->handshake_completed ? 0u : ngtcp2_conn_get_tls_alert2(c->conn);
+    if (alert != 0) {
+        ngtcp2_ccerr_set_tls_alert(&ccerr, alert, NULL, 0);
+    } else {
+        ngtcp2_ccerr_set_application_error(&ccerr, app_code, reason, reason_len);
+    }
 
     ngtcp2_path_storage ps;
     ngtcp2_path_storage_zero(&ps);
@@ -2431,6 +2489,44 @@ int32_t blood_quic_conn_remote_addr(void *ptr, bq_addr *out) {
     if (!c || !c->conn) return BQ_ERR_INVALID_ARG;
     bq_copy_path_remote(ngtcp2_conn_get_path2(c->conn), out);
     return out->family != 0 ? BQ_OK : BQ_ERR_INVALID_STATE;
+}
+
+/* The connection's own SSL, valid until `blood_quic_conn_free`. The caller only reads from it. */
+uint64_t blood_quic_conn_tls(void *ptr) {
+    bq_conn *c = (bq_conn *)ptr;
+    return c ? (uint64_t)(uintptr_t)c->ssl : 0u;
+}
+
+/* Whether the handshake stands still because the caller's certificate callback asked for time. */
+int32_t blood_quic_conn_wants_keys(void *ptr) {
+    bq_conn *c = (bq_conn *)ptr;
+    return c && c->ssl && !c->handshake_completed && SSL_want_x509_lookup(c->ssl) ? 1 : 0;
+}
+
+/* Gives a server's handshake that stands still the keys of another context, which has to come from
+ * `blood_quic_tls_adopt` as well. The connection keeps it. */
+int32_t blood_quic_conn_use_tls(void *ptr, void *tls_ctx) {
+    bq_conn *c = (bq_conn *)ptr;
+    bq_tls_ctx *next = (bq_tls_ctx *)tls_ctx;
+    if (!c || !next || !c->is_server || !next->is_server) return BQ_ERR_INVALID_ARG;
+    if (!blood_quic_conn_wants_keys(c)) return BQ_ERR_INVALID_STATE;
+    if (SSL_set_SSL_CTX(c->ssl, next->ssl_ctx) != next->ssl_ctx) return BQ_ERR_TLS;
+    bq_tls_ctx *before = c->tls_ctx;
+    c->tls_ctx = bq_tls_retain(next);
+    bq_tls_release(before);
+    return BQ_OK;
+}
+
+/* Goes on with a handshake that stood still, with what has arrived so far. */
+int32_t blood_quic_conn_resume(void *ptr) {
+    bq_conn *c = (bq_conn *)ptr;
+    if (!c || !c->conn || !c->ssl) return BQ_ERR_INVALID_ARG;
+    if (!blood_quic_conn_wants_keys(c)) return BQ_ERR_INVALID_STATE;
+    ERR_clear_error();
+    int rv = ngtcp2_crypto_read_write_crypto_data(c->conn, NGTCP2_ENCRYPTION_LEVEL_INITIAL, NULL, 0);
+    if (bq_transport_error(c) != BQ_OK) return bq_transport_error(c);
+    if (rv == NGTCP2_CRYPTO_OSSL_ERR_TLS_WANT_X509_LOOKUP) return BQ_ERR_WOULD_BLOCK;
+    return rv == 0 ? BQ_OK : BQ_ERR_TLS;
 }
 
 int32_t blood_quic_conn_key_update(void *ptr, uint64_t now_ns) {
