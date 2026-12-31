@@ -68,6 +68,7 @@ Package {
         macos: Link {
             c_sources: [
                 "quic_shim.c",
+                "quic_probe.c",
                 "ngtcp2/lib/ngtcp2_acktr.c",
                 "ngtcp2/lib/ngtcp2_addr.c",
                 "ngtcp2/lib/ngtcp2_balloc.c",
@@ -124,6 +125,7 @@ Package {
         linux: Link {
             c_sources: [
                 "quic_shim.c",
+                "quic_probe.c",
                 "ngtcp2/lib/ngtcp2_acktr.c",
                 "ngtcp2/lib/ngtcp2_addr.c",
                 "ngtcp2/lib/ngtcp2_balloc.c",
