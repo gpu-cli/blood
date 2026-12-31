@@ -833,6 +833,17 @@ pub fn Connection.next_event(mut c: Connection) -> Option<Event> needs { Native 
     .None
 }
 
+/// Bytes of a stream that never left yet, and those that the peer hasn't confirmed, which include them.
+pub fn Connection.stream_waiting(c: Connection, id: StreamId) -> (u64, u64) needs { Native } fails { Error } {
+    let (unsent, unconfirmed) = (0u64, 0u64)
+    let rc = Native.stream_waiting(c.ptr, id.raw().to_i64(), mut unsent, mut unconfirmed)
+    if rc != BQ_OK { fail map_ffi_err(rc, id.raw()) }
+    (unsent, unconfirmed)
+}
+
+/// Datagrams that were handed over and haven't left. The caller keeps those that may grow too old, and hands over one at a time.
+pub fn Connection.datagrams_waiting(c: Connection) -> u64 needs { Native } { Native.dgram_waiting(c.ptr).to_u64() }
+
 /// Enqueues an RFC 9221 unreliable datagram for transmission once the handshake completes.
 pub fn Connection.send_datagram(mut c: Connection, data: [u8]) needs { Native } fails { Error } {
     let rc = Native.dgram_send(c.ptr, data)
