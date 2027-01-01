@@ -2966,24 +2966,22 @@ int32_t blood_quic_write_version_neg(
     return BQ_OK;
 }
 
-#ifdef _WIN32
-/* Blood keeps a socket in 32 bits. Every handle the system gives fits there. */
-#define BQ_SOCK(fd) ((SOCKET)(uint32_t)(fd))
-#else
-#define BQ_SOCK(fd) (fd)
-#endif
-
 int32_t blood_quic_tune_udp_fd(int32_t fd, uint32_t buf_bytes) {
     if (fd < 0) return BQ_ERR_INVALID_ARG;
+#ifdef _WIN32
+    (void)buf_bytes;
+    return BQ_ERR_INVALID_ARG; /* see blood_quic_udp_send_batch */
+#else
     int sz = (buf_bytes > (uint32_t)INT_MAX) ? INT_MAX : (int)buf_bytes;
     /* Best-effort kernel socket buffer sizing; fall back gracefully if capped by OS sysctl. */
     while (sz >= 262144) {
-        int r1 = setsockopt(BQ_SOCK(fd), SOL_SOCKET, SO_RCVBUF, (const void *)&sz, (socklen_t)sizeof(sz));
-        int r2 = setsockopt(BQ_SOCK(fd), SOL_SOCKET, SO_SNDBUF, (const void *)&sz, (socklen_t)sizeof(sz));
+        int r1 = setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sz, (socklen_t)sizeof(sz));
+        int r2 = setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sz, (socklen_t)sizeof(sz));
         if (r1 == 0 && r2 == 0) return BQ_OK;
         sz /= 2;
     }
     return BQ_OK;
+#endif
 }
 
 #define BQ_UDP_BATCH_MAX 64u
@@ -3071,23 +3069,10 @@ int32_t blood_quic_udp_send_batch(
     *sent_out = (size_t)n;
     return BQ_OK;
 #elif defined(_WIN32)
-    size_t off = 0;
-    size_t sent = 0;
-    for (size_t i = 0; i < count; i++) {
-        if (lens[i] > INT_MAX) return BQ_ERR_INVALID_ARG;
-        int n = msg_name
-            ? sendto(BQ_SOCK(fd), (const char *)(buf + off), (int)lens[i], 0, (const struct sockaddr *)msg_name, slen)
-            : send(BQ_SOCK(fd), (const char *)(buf + off), (int)lens[i], 0);
-        if (n == SOCKET_ERROR) {
-            int e = WSAGetLastError();
-            if (e == WSAEWOULDBLOCK || e == WSAENOBUFS || e == WSAEINTR) break;
-            return BQ_ERR_INTERNAL;
-        }
-        off += lens[i];
-        sent++;
-    }
-    *sent_out = sent;
-    return BQ_OK;
+    /* Blood's number for a socket is not the system's there, so the endpoints never ask for this. */
+    (void)msg_name;
+    (void)slen;
+    return BQ_ERR_INVALID_ARG;
 #else
     size_t off = 0;
     size_t sent = 0;
@@ -3175,24 +3160,8 @@ int32_t blood_quic_udp_recv_batch(
     *recv_out = (size_t)n;
     return BQ_OK;
 #elif defined(_WIN32)
-    if (slot_stride > INT_MAX) return BQ_ERR_INVALID_ARG;
-    size_t got = 0;
-    for (size_t i = 0; i < max_pkts; i++) {
-        socklen_t alen = (socklen_t)sizeof(addrs[got]);
-        int n = recvfrom(BQ_SOCK(fd), (char *)(buf + got * slot_stride), (int)slot_stride, 0, (struct sockaddr *)&addrs[got], &alen);
-        if (n == SOCKET_ERROR) {
-            int e = WSAGetLastError();
-            if (e == WSAEWOULDBLOCK || e == WSAEINTR) break;
-            /* Not about what arrives: an earlier packet of ours found nobody, or this one was longer than any of ours may be. */
-            if (e == WSAECONNRESET || e == WSAENETRESET || e == WSAEMSGSIZE) continue;
-            return BQ_ERR_INTERNAL;
-        }
-        lens_out[got] = (uint32_t)n;
-        bq_sockaddr_to_addr((const struct sockaddr *)&addrs[got], alen, &addrs_out[got]);
-        got++;
-    }
-    *recv_out = got;
-    return BQ_OK;
+    (void)addrs;
+    return BQ_ERR_INVALID_ARG; /* see blood_quic_udp_send_batch */
 #else
     size_t got = 0;
     for (size_t i = 0; i < max_pkts; i++) {

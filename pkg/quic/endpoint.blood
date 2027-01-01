@@ -93,8 +93,14 @@ priv fn send_batch_udp(
     true
 }
 
+/// Whether the shim may use `fd` itself. On Windows its number is an entry in the standard library's own table and not a socket, so
+/// there everything goes through `std.sys.Net`.
+priv fn is_system_socket(fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    std.os.target() != .Windows && std.sys.Net.native_fd(fd) is .Some(_)
+}
+
 priv fn tune_udp_socket(fd: std.os.Fd) needs { Native, std.sys.Net } {
-    if std.sys.Net.native_fd(fd) is .Some(_) {
+    if is_system_socket(fd) {
         let _ = Native.tune_udp_fd(fd.borrow().raw_fd(), UDP_SOCK_BUF_BYTES)
     }
 }
@@ -159,7 +165,7 @@ priv fn Client.open_unconnected(
     errdefer tls.close()
 
     let conn = Connection.client_with_tls(tls, cfg.server_name, cfg.transport, local, remote, now)?
-    let is_native = std.sys.Net.native_fd(sock) is .Some(_)
+    let is_native = is_system_socket(sock)
     let is_connected = if is_native {
         let cr: Result<(), std.sys.IoError> = try { std.sys.Net.connect_fd(sock, remote)?; .Ok(()) } catch { e => .Err(e) }
         cr is .Ok(())
@@ -615,7 +621,7 @@ pub fn Server.bind(
     errdefer { let _ = try std.sys.Poll.close(mut poller) }
     std.sys.Poll.register_fd(mut poller, sock.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable)) catch { e => fail io_err(e) }
 
-    let is_native = std.sys.Net.native_fd(sock) is .Some(_)
+    let is_native = is_system_socket(sock)
     let fast_rx = is_native && config.transport.max_udp_payload_size <= RX_BATCH_STRIDE
     let tls = ServerTlsCtx.new(config)?
     let tx_cap = TX_BATCH_PACKETS * config.transport.max_udp_payload_size
