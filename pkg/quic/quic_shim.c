@@ -18,17 +18,26 @@
 #endif
 #endif
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#else
 #include <arpa/inet.h>
-#include <errno.h>
-#include <limits.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <sys/socket.h>
+#endif
+#include <errno.h>
+#include <limits.h>
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 
 #include <ngtcp2/ngtcp2.h>
 #include <ngtcp2/ngtcp2_crypto.h>
@@ -190,7 +199,11 @@ typedef struct {
 /* One-time OpenSSL / ngtcp2_crypto_ossl initialization                       */
 /* -------------------------------------------------------------------------- */
 
+#ifdef _WIN32
+static INIT_ONCE g_bq_init_once = INIT_ONCE_STATIC_INIT;
+#else
 static pthread_once_t g_bq_init_once = PTHREAD_ONCE_INIT;
+#endif
 static int g_bq_init_ok = 0;
 
 static void bq_do_init(void) {
@@ -199,8 +212,22 @@ static void bq_do_init(void) {
     }
 }
 
+#ifdef _WIN32
+static BOOL CALLBACK bq_init_once_cb(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
+    (void)once;
+    (void)arg;
+    (void)ctx;
+    bq_do_init();
+    return TRUE;
+}
+#endif
+
 static int bq_ensure_init(void) {
+#ifdef _WIN32
+    InitOnceExecuteOnce(&g_bq_init_once, bq_init_once_cb, NULL, NULL);
+#else
     pthread_once(&g_bq_init_once, bq_do_init);
+#endif
     return g_bq_init_ok ? 0 : -1;
 }
 
@@ -2939,13 +2966,20 @@ int32_t blood_quic_write_version_neg(
     return BQ_OK;
 }
 
+#ifdef _WIN32
+/* Blood keeps a socket in 32 bits. Every handle the system gives fits there. */
+#define BQ_SOCK(fd) ((SOCKET)(uint32_t)(fd))
+#else
+#define BQ_SOCK(fd) (fd)
+#endif
+
 int32_t blood_quic_tune_udp_fd(int32_t fd, uint32_t buf_bytes) {
     if (fd < 0) return BQ_ERR_INVALID_ARG;
     int sz = (buf_bytes > (uint32_t)INT_MAX) ? INT_MAX : (int)buf_bytes;
     /* Best-effort kernel socket buffer sizing; fall back gracefully if capped by OS sysctl. */
     while (sz >= 262144) {
-        int r1 = setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sz, (socklen_t)sizeof(sz));
-        int r2 = setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sz, (socklen_t)sizeof(sz));
+        int r1 = setsockopt(BQ_SOCK(fd), SOL_SOCKET, SO_RCVBUF, (const void *)&sz, (socklen_t)sizeof(sz));
+        int r2 = setsockopt(BQ_SOCK(fd), SOL_SOCKET, SO_SNDBUF, (const void *)&sz, (socklen_t)sizeof(sz));
         if (r1 == 0 && r2 == 0) return BQ_OK;
         sz /= 2;
     }
@@ -3036,6 +3070,24 @@ int32_t blood_quic_udp_send_batch(
     }
     *sent_out = (size_t)n;
     return BQ_OK;
+#elif defined(_WIN32)
+    size_t off = 0;
+    size_t sent = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (lens[i] > INT_MAX) return BQ_ERR_INVALID_ARG;
+        int n = msg_name
+            ? sendto(BQ_SOCK(fd), (const char *)(buf + off), (int)lens[i], 0, (const struct sockaddr *)msg_name, slen)
+            : send(BQ_SOCK(fd), (const char *)(buf + off), (int)lens[i], 0);
+        if (n == SOCKET_ERROR) {
+            int e = WSAGetLastError();
+            if (e == WSAEWOULDBLOCK || e == WSAENOBUFS || e == WSAEINTR) break;
+            return BQ_ERR_INTERNAL;
+        }
+        off += lens[i];
+        sent++;
+    }
+    *sent_out = sent;
+    return BQ_OK;
 #else
     size_t off = 0;
     size_t sent = 0;
@@ -3074,7 +3126,9 @@ int32_t blood_quic_udp_recv_batch(
     if (max_pkts > BQ_UDP_BATCH_MAX) max_pkts = BQ_UDP_BATCH_MAX;
 
     struct sockaddr_storage addrs[BQ_UDP_BATCH_MAX];
+#if defined(__APPLE__) || defined(__linux__)
     struct iovec iovs[BQ_UDP_BATCH_MAX];
+#endif
 
 #ifdef __APPLE__
     struct bq_msghdr_x hdrs[BQ_UDP_BATCH_MAX];
@@ -3119,6 +3173,25 @@ int32_t blood_quic_udp_recv_batch(
         bq_sockaddr_to_addr((const struct sockaddr *)&addrs[i], hdrs[i].msg_hdr.msg_namelen, &addrs_out[i]);
     }
     *recv_out = (size_t)n;
+    return BQ_OK;
+#elif defined(_WIN32)
+    if (slot_stride > INT_MAX) return BQ_ERR_INVALID_ARG;
+    size_t got = 0;
+    for (size_t i = 0; i < max_pkts; i++) {
+        socklen_t alen = (socklen_t)sizeof(addrs[got]);
+        int n = recvfrom(BQ_SOCK(fd), (char *)(buf + got * slot_stride), (int)slot_stride, 0, (struct sockaddr *)&addrs[got], &alen);
+        if (n == SOCKET_ERROR) {
+            int e = WSAGetLastError();
+            if (e == WSAEWOULDBLOCK || e == WSAEINTR) break;
+            /* Not about what arrives: an earlier packet of ours found nobody, or this one was longer than any of ours may be. */
+            if (e == WSAECONNRESET || e == WSAENETRESET || e == WSAEMSGSIZE) continue;
+            return BQ_ERR_INTERNAL;
+        }
+        lens_out[got] = (uint32_t)n;
+        bq_sockaddr_to_addr((const struct sockaddr *)&addrs[got], alen, &addrs_out[got]);
+        got++;
+    }
+    *recv_out = got;
     return BQ_OK;
 #else
     size_t got = 0;
