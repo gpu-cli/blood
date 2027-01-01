@@ -869,6 +869,181 @@ int run_shell_theme_checks(void) {
     }
 }
 
+test "Windows clears page holes between the base and the overlay layer, and overlay text over them stays readable" {
+    if std.os.target_os() != 2 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("ui_win_page_holes")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let gpu_c = td.join("holes_gpu.c")?
+        let exe = td.join("page_holes.exe")?
+        let gpu_src = r##"#include <windows.h>
+#include <d3d12.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+static uint32_t g_clears, g_last_n, g_last_all;
+static float g_last_alpha = -1.0f;
+static void spy_clear_rtv(
+    ID3D12GraphicsCommandList *cmd, D3D12_CPU_DESCRIPTOR_HANDLE rtv,
+    const FLOAT rgba[4], UINT n, const D3D12_RECT *rects
+) {
+    g_clears++;
+    g_last_n = n;
+    g_last_alpha = rgba[3];
+    if (n == 0u) g_last_all = g_clears;
+    cmd->lpVtbl->ClearRenderTargetView(cmd, rtv, rgba, n, rects);
+}
+#undef ID3D12GraphicsCommandList_ClearRenderTargetView
+#define ID3D12GraphicsCommandList_ClearRenderTargetView spy_clear_rtv
+#include "pkg/ui/win/d3d12_win.c"
+
+#define CHK(e) do { if (!(e)) { fprintf(stderr, "fail:%d\n", __LINE__); return 1; } } while (0)
+enum { W = 320, H = 120, CAP = 480 * 180 * 4 };
+static uint8_t before[CAP], now[CAP], again[CAP];
+static uint32_t pw, ph;
+
+static QuadInst quad(float x, float y, float w, float h, float red, uint32_t flags) {
+    QuadInst q;
+    memset(&q, 0, sizeof(q));
+    q.rect = (blood_f32x4){ x, y, w, h };
+    q.fill = ui_f16x4(red, 0.01f, 0.01f, 1.0f);
+    q.flags = flags;
+    return q;
+}
+static TextRun words(float x, float y, uint8_t align) {
+    TextRun r;
+    memset(&r, 0, sizeof(r));
+    r.rect = (blood_f32x4){ x, y, 90.0f, 20.0f };
+    r.byte_len = 8u;
+    r.size_milli = 13u * 64u;
+    r.align = align;
+    memset(r.rgba, 255, 4u);
+    return r;
+}
+// One base quad with text, an opaque overlay card with text, and overlay text with no card.
+static bool draw(UiGpu *g, uint64_t flags) {
+    const QuadInst qs[2] = {
+        quad(0.0f, 0.0f, (float)W, (float)H, 0.02f, 0u), quad(160.0f, 20.0f, 100.0f, 40.0f, 0.03f, UI_FLAG_OVERLAY),
+    };
+    const TextRun rs[3] = { words(4.0f, 4.0f, 0u), words(165.0f, 30.0f, UI_RUN_OVERLAY), words(50.0f, 70.0f, UI_RUN_OVERLAY) };
+    return ui_gpu_render(g, qs, 2u, NULL, 0u, rs, 3u, (const uint8_t *)"Willimmm", 8u,
+        NULL, 0u, NULL, 0u, NULL, 0u, 0.0f, flags) != 0uLL;
+}
+static bool take(UiGpu *g, uint8_t *out) {
+    uint64_t dims = ui_gpu_read_pixels(g, NULL, 0uLL);
+    pw = (uint32_t)(dims >> 32);
+    ph = (uint32_t)dims;
+    uint64_t n = (uint64_t)pw * ph * 4uLL;
+    memset(out, 0, CAP);
+    return n <= CAP && ui_gpu_read_pixels(g, out, CAP) == n;
+}
+static uint8_t alpha(uint32_t x, uint32_t y) { return now[((size_t)y * pw + x) * 4u + 3u]; }
+// In the pixels of a text's place: how many are drawn, how many of those have a color, and how many are opaque.
+typedef struct { uint32_t seen, tinted, opaque; } Ink;
+static Ink ink(float scale, float x, float y, float w, float h, int base) {
+    Ink out = { 0 };
+    for (uint32_t py = (uint32_t)(y * scale); py < (uint32_t)((y + h) * scale); py++) {
+        for (uint32_t px = (uint32_t)(x * scale); px < (uint32_t)((x + w) * scale); px++) {
+            const uint8_t *p = now + ((size_t)py * pw + px) * 4u;
+            if (p[1] > base + 40) { out.seen++; if (abs((int)p[0] - (int)p[1]) > 12) out.tinted++; }
+            if (p[3] == 255u) out.opaque++;
+        }
+    }
+    return out;
+}
+
+static int scene(float scale) {
+    UiWinSurface ds = { .kind = UI_WIN_SURFACE_DCOMP, .prefer_warp = true };
+    UiGpu *g = ui_gpu_create(&ds, W, H, scale);
+    CHK(g);
+
+    // Without a hole there is one clear, and the picture is the same before, after and with none that is in the window.
+    CHK(draw(g, 0u) && g_clears == g_last_all && take(g, now));
+    memcpy(before, now, CAP);
+    CHK(ink(scale, 50.0f, 70.0f, 90.0f, 20.0f, 30).tinted > 0u);
+    const float away[8] = { 400.0f, 10.0f, 50.0f, 50.0f, 10.0f, 10.0f, 0.0f, 20.0f };
+    CHK(ui_gpu_set_page_holes(g, away, 2u) && draw(g, 0u) && g_clears == g_last_all);
+    CHK(take(g, now) && memcmp(before, now, CAP) == 0);
+
+    // The hole goes from 40.7, 10.7 to 220.6, 100.6, and one more reaches over the edge of the window.
+    const float holes[8] = { 40.7f, 10.7f, 179.9f, 89.9f, 300.0f, 110.0f, 90.0f, 90.0f };
+    CHK(ui_gpu_set_page_holes(g, holes, 2u) && !ui_gpu_set_page_holes(g, holes, 2u));
+    CHK(!ui_gpu_set_page_holes(g, holes, BLOOD_WIN_PAGE_HOLES_MAX + 1u));
+    CHK(draw(g, 0u) && g_clears == g_last_all + 1u && g_last_n == 2u && g_last_alpha == 0.0f && take(g, now));
+    uint32_t x0 = (uint32_t)lroundf(40.7f * scale), y0 = (uint32_t)lroundf(10.7f * scale);
+    uint32_t x1 = (uint32_t)lroundf(220.6f * scale), y1 = (uint32_t)lroundf(100.6f * scale);
+    CHK(alpha(x0, y0) == 0u && alpha(x0 - 1u, y0) == 255u && alpha(x0, y0 - 1u) == 255u);
+    CHK(alpha(x0, y1 - 1u) == 0u && alpha(x1 - 1u, y1 - 1u) == 0u && alpha(x1, y1 - 1u) == 255u && alpha(x1 - 1u, y1) == 255u);
+    CHK(alpha(pw - 1u, ph - 1u) == 0u);
+    // The card lies over the hole, and its text is what it was. Nothing outside a hole changed.
+    for (uint32_t y = 0u; y < ph; y++) for (uint32_t x = 0u; x < pw; x++) {
+        float px = ((float)x + 0.5f) / scale, py = ((float)y + 0.5f) / scale;
+        bool card = px > 161.0f && px < 259.0f && py > 21.0f && py < 59.0f;
+        bool out = !(x >= x0 && x < x1 && y >= y0 && y < y1) && !(px > 299.0f && py > 109.0f);
+        if (card || out) CHK(memcmp(now + ((size_t)y * pw + x) * 4u, before + ((size_t)y * pw + x) * 4u, 4u) == 0);
+    }
+    CHK(ink(scale, 165.0f, 30.0f, 50.0f, 20.0f, 60).tinted > 0u);
+    // Text with no card is gray there, with its own alpha, and not on an opaque box.
+    Ink free_text = ink(scale, 50.0f, 70.0f, 90.0f, 20.0f, 30);
+    CHK(free_text.seen > 60u && free_text.tinted == 0u && free_text.opaque < free_text.seen);
+
+    // The same after a resize, when drawn offscreen, and when a picture is replayed.
+    CHK(ui_gpu_resize(g, W - 20u, H, scale) && draw(g, 0u) && g_last_n == 1u + (W - 20u > 300u) && take(g, now) && alpha(x0, y0) == 0u);
+    CHK(ui_gpu_resize(g, W, H, scale) && draw(g, UI_PRESENT_OFFSCREEN) && take(g, now));
+    drop_offscreen_target(g);
+    // The replay is of the picture that was drawn, whatever was set since.
+    CHK(ui_gpu_set_page_holes(g, NULL, 0u) && take(g, again) && g_last_n == 2u && memcmp(now, again, CAP) == 0);
+    CHK(draw(g, 0u) && g_clears == g_last_all && take(g, now) && memcmp(before, now, CAP) == 0);
+    CHK(ui_gpu_debug_error_count(g) == 0u);
+    ui_gpu_destroy(g);
+    return 0;
+}
+
+// In a window that is never shown: what is refused, and that a change asks for one more picture.
+static int shell(void) {
+    const float one[4] = { 10.0f, 10.0f, 20.0f, 20.0f }, bad[4] = { 10.0f, NAN, 20.0f, 20.0f };
+    uint64_t h = blood_ui_open(W, H, (const uint8_t *)"holes", 5uLL, UI_WINDOW_STANDARD | UI_WINDOW_START_HIDDEN);
+    void *hwnd = blood_win_hwnd_for_host(h);
+    CHK(h && hwnd);
+    HostEvent ev[64];
+    for (int i = 0; i < 20 && blood_ui_poll(h, 0uLL, ev, 64uLL) > 0uLL; i++) {}
+    CHK(!blood_win_set_page_holes(NULL, one, 1u) && !blood_win_set_page_holes(hwnd, NULL, 1u) && !blood_win_set_page_holes(hwnd, bad, 1u));
+    CHK(!blood_win_set_page_holes(hwnd, one, BLOOD_WIN_PAGE_HOLES_MAX + 1u));
+    for (int round = 0; round < 2; round++) {
+        CHK(blood_win_set_page_holes(hwnd, one, 1u));
+        uint32_t sizes = 0u; // EV_RESIZE is 2.
+        uint64_t n = blood_ui_poll(h, 0uLL, ev, 64uLL);
+        for (uint64_t i = 0uLL; i < n; i++) sizes += ev[i].kind == 2u && ev[i].a == W * 16 && ev[i].b == H * 16;
+        CHK(sizes == (round == 0 ? 1u : 0u));
+    }
+    (void)blood_ui_close(h);
+    return 0;
+}
+
+int main(void) {
+    (void)SetEnvironmentVariableA("BLOOD_UI_FORCE_WARP", "1");
+    (void)SetEnvironmentVariableA("BLOOD_UI_D3D12_DEBUG", "1");
+    (void)SetEnvironmentVariableA("BLOOD_UI_CLEARTYPE", "1");
+    if (scene(1.0f) || scene(1.5f) || shell()) return 1;
+    puts("win_page_holes: ok");
+    return 0;
+}
+"##
+        std.sys.write_text(gpu_c, gpu_src)?
+        let _ = run_cmd([
+            "clang.exe", "-std=c23", "-O1", "-Wall", "-Wextra", "-Wshadow", "-Werror",
+            "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS",
+            win_host_target_flag(), "-I.", "-Ipkg/ui", "-Ipkg/ui/mac", "-Ipkg/ui/win",
+            gpu_c, "pkg/ui/win/shell_win.c", "pkg/ui/win/text_win.c", "pkg/ui/win/uia_win.c",
+            "-ld3d12", "-ldxgi", "-ldwrite", "-ldcomp", "-ldwmapi", "-limm32",
+            "-lole32", "-loleaut32", "-ldxguid", "-luser32", "-lgdi32", "-o", exe.clone(),
+        ])?
+        let out = run_cmd([exe])?
+        assert out.stdout.contains("win_page_holes: ok")
+    }
+}
+
 test "the Windows UIA provider raises structure, coalesced spilled property, and focus events" {
     if std.os.target_os() != 2u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {

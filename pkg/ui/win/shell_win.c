@@ -3633,6 +3633,27 @@ uint32_t blood_win_set_titlebar(
     return 1u;
 }
 
+uint32_t blood_win_set_page_holes(void *hwnd, const float *rects_xywh, uint32_t rect_count) {
+    if (!hwnd || rect_count > BLOOD_WIN_PAGE_HOLES_MAX || (rect_count > 0u && !rects_xywh)) return 0u;
+    for (size_t i = 0u; i < (size_t)rect_count * 4u; i++) {
+        if (!isfinite(rects_xywh[i])) return 0u;
+    }
+    UiHostBorrow wb __attribute__((cleanup(ui_host_borrow_end))) = { &g_shells, 0uLL, NULL };
+    WinShell *s = borrow_shell_for_hwnd((HWND)hwnd, &wb.handle);
+    wb.ptr = s;
+    if (!s || s->headless || !s->uses_dcomp || !s->gpu || ui_shell_core_is_closing(&s->core)) return 0u;
+    if (s->owner_tid != GetCurrentThreadId()) return 0u;
+    if (!ui_gpu_set_page_holes(s->gpu, rects_xywh, rect_count)) return 1u;
+    (void)push_event_shell(s, (HostEvent){
+        .kind = EV_RESIZE,
+        .a = (int32_t)(s->w_pt * 16u),
+        .b = (int32_t)(s->h_pt * 16u),
+        .t_ns = mono_ns(),
+    });
+    signal_wake(s);
+    return 1u;
+}
+
 uint32_t blood_win_set_window_icon(void *hwnd, const uint8_t *rgba, uint32_t w, uint32_t h) {
     if (!hwnd) return 0u;
     if (!rgba) {
@@ -4069,6 +4090,7 @@ uint64_t blood_ui_adopt(uint64_t host) {
     s->consumed_keys = 0u;
     win_clear_pending_char(s);
     s->last_mods = 0u;
+    (void)ui_gpu_set_page_holes(s->gpu, NULL, 0u);
     s->ime_cursor = (UiImeCursor){ 0 };
     ui_ime_buf_free(&s->ime_preedit);
     ui_ime_commit_queue_free(&s->ime_commits);
