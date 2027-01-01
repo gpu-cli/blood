@@ -221,6 +221,8 @@ uint64_t ui_gpu_pending_fence(UiGpu *g, uint64_t token);
 // caller runs [count..run_count) are shaped first (preserving MAX_GLYPHS priority), while
 // lowered icon glyphs still draw before caller glyphs within each layer and draw band.
 void     ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count);
+// Whether the last frame had anything on its overlay layer.
+bool     ui_gpu_drew_overlay(const UiGpu *g);
 // Sets the page holes of the next frames (BLOOD_WIN_PAGE_HOLES_MAX at most, finite). Returns whether they changed.
 bool     ui_gpu_set_page_holes(UiGpu *g, const float *rects_xywh, uint32_t count);
 uint64_t ui_gpu_render(
@@ -347,6 +349,13 @@ uint32_t blood_win_set_window_icon(void *hwnd, const uint8_t *rgba, uint32_t w, 
 // Must be called on the window's owner thread. Returns 1 on success, 0 on failure, or when the window can't be seen through
 // (the HWND swapchain fallback) or there are too many.
 uint32_t blood_win_set_page_holes(void *hwnd, const float *rects_xywh, uint32_t rect_count);
+// Whether the pixel (x, y) of the client area of the live Blood UI window owning hwnd (opaque HWND) is on one of the rects of
+// blood_ui_set_overlay_hits, so that a press there is the app's and not one of a page below. Without any call of that, it is
+// everywhere while the last frame had an overlay. Callable from the window's owner thread. Returns 1 or 0.
+uint32_t blood_win_overlay_at(void *hwnd, int32_t x, int32_t y);
+// Whether one of the rects that block input (rects[0..blocking_len] of blood_ui_set_overlay_hits) covers all that can be seen
+// of this rect in logical points, so that keys are the app's and not a page's there. Returns 1 or 0.
+uint32_t blood_win_overlay_blocks(void *hwnd, float x, float y, float w, float h);
 // Flag bits written to out_words[0] by blood_win_system_appearance, and total word count.
 #define BLOOD_WIN_APPEARANCE_APPS_LIGHT    0x01u // Personalize\AppsUseLightTheme != 0 (default 1 when absent).
 #define BLOOD_WIN_APPEARANCE_SYSTEM_LIGHT  0x02u // Personalize\SystemUsesLightTheme != 0 (default 0 when absent).

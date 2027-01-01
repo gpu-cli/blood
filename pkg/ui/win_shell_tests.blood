@@ -1044,6 +1044,99 @@ int main(void) {
     }
 }
 
+test "Windows keeps the overlay hit rects and says where a press or a key is the app's" {
+    if std.os.target_os() != 2 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let td = std.r#test.TempDir.with_prefix("ui_win_overlay_at")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let c = td.join("overlay_at.c")?
+        let exe = td.join("overlay_at.exe")?
+        let src = r##"#include <windows.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include "pkg/ui/win/ui_win.h"
+
+#define CHK(e) do { if (!(e)) { fprintf(stderr, "fail:%d\n", __LINE__); return 1; } } while (0)
+enum { W = 320, H = 200 };
+
+static ClipRect rect(float x, float y, float w, float h) {
+    ClipRect r;
+    memset(&r, 0, sizeof(r));
+    r.rect = (blood_f32x4){ x, y, w, h };
+    return r;
+}
+static bool present(uint64_t h, uint32_t flags) {
+    QuadInst q;
+    memset(&q, 0, sizeof(q));
+    q.rect = (blood_f32x4){ 0.0f, 0.0f, 50.0f, 50.0f };
+    q.fill = ui_f16x4(1.0f, 1.0f, 1.0f, 1.0f);
+    q.flags = flags;
+    return blood_ui_present_frame(h, &q, 1uLL, NULL, 0uLL, NULL, 0uLL, NULL, 0uLL, NULL, 0uLL, NULL, 0uLL,
+        NULL, 0uLL, NULL, 0uLL, UI_PRESENT_OFFSCREEN, 0uLL) != 0uLL;
+}
+
+static int at_scale(uint64_t h, void *hwnd, uint64_t milli) {
+    CHK(blood_ui_set_ui_scale(h, milli) == 1uLL);
+    RECT cr;
+    CHK(GetClientRect((HWND)hwnd, &cr));
+    float s = blood_ui_ui_scale(h) * (float)GetDpiForWindow((HWND)hwnd) / 96.0f;
+    float w = (float)cr.right / s, hh = (float)cr.bottom / s;
+#define AT(px, py) blood_win_overlay_at(hwnd, (int32_t)ceilf((px) * s), (int32_t)ceilf((py) * s))
+    // The first blocks, the second only takes presses, and the others are none.
+    const ClipRect two[4] = { rect(20.0f, 30.0f, 100.0f, 40.0f), rect(200.0f, 30.0f, 40.0f, 40.0f), rect(NAN, 0.0f, 400.0f, 400.0f), rect(0.0f, 0.0f, 0.0f, 400.0f) };
+    CHK(blood_ui_set_overlay_hits(h, two, 4uLL, 1uLL) == 1uLL);
+    CHK(AT(20.0f, 30.0f) && AT(119.0f, 69.0f) && AT(205.0f, 35.0f));
+    CHK(!AT(18.0f, 40.0f) && !AT(121.0f, 40.0f) && !AT(60.0f, 28.0f) && !AT(60.0f, 71.0f) && !AT(5.0f, 5.0f));
+    CHK(blood_win_overlay_blocks(hwnd, 20.0f, 30.0f, 100.0f, 40.0f) && blood_win_overlay_blocks(hwnd, 30.0f, 40.0f, 10.0f, 10.0f));
+    CHK(!blood_win_overlay_blocks(hwnd, 10.0f, 30.0f, 100.0f, 40.0f) && !blood_win_overlay_blocks(hwnd, 205.0f, 35.0f, 10.0f, 10.0f));
+    CHK(!blood_win_overlay_blocks(hwnd, 30.0f, 40.0f, 0.0f, 10.0f));
+
+    // A modal one reaches the last pixel, also when its size was rounded down, and not past the window.
+    const ClipRect all = rect(0.0f, 0.0f, w - 0.4f / s, hh - 0.4f / s);
+    CHK(blood_ui_set_overlay_hits(h, &all, 1uLL, 1uLL) == 1uLL);
+    CHK(blood_win_overlay_at(hwnd, 0, 0) && blood_win_overlay_at(hwnd, cr.right - 1, cr.bottom - 1));
+    CHK(!blood_win_overlay_at(hwnd, cr.right, 0) && !blood_win_overlay_at(hwnd, -1, 0));
+    CHK(blood_win_overlay_blocks(hwnd, 0.0f, 0.0f, w + 50.0f, hh + 50.0f));
+
+    // What is refused changes nothing, and no rects are no overlay.
+    CHK(blood_ui_set_overlay_hits(h, &all, 1uLL, 2uLL) == 0uLL && blood_ui_set_overlay_hits(h, NULL, 1uLL, 0uLL) == 0uLL);
+    CHK(blood_win_overlay_at(hwnd, 0, 0));
+    CHK(blood_ui_set_overlay_hits(h, NULL, 0uLL, 0uLL) == 1uLL && !blood_win_overlay_at(hwnd, 0, 0));
+    CHK(!blood_win_overlay_blocks(hwnd, 0.0f, 0.0f, 10.0f, 10.0f));
+    return 0;
+}
+
+int main(void) {
+    (void)SetEnvironmentVariableA("BLOOD_UI_FORCE_WARP", "1");
+    uint64_t h = blood_ui_open(W, H, (const uint8_t *)"over", 4uLL, UI_WINDOW_STANDARD | UI_WINDOW_START_HIDDEN);
+    void *hwnd = blood_win_hwnd_for_host(h);
+    CHK(h && hwnd && !blood_win_overlay_at(NULL, 1, 1) && !blood_win_overlay_blocks(NULL, 0.0f, 0.0f, 1.0f, 1.0f));
+    // Without any rects an overlay takes all while there is one.
+    CHK(present(h, 0u) && !blood_win_overlay_at(hwnd, 200, 150));
+    CHK(present(h, UI_FLAG_OVERLAY) && blood_win_overlay_at(hwnd, 200, 150) && blood_win_overlay_blocks(hwnd, 9.0f, 9.0f, 9.0f, 9.0f));
+    if (at_scale(h, hwnd, 1000uLL) || at_scale(h, hwnd, 1250uLL)) return 1;
+    // Another owner begins without them.
+    CHK(present(h, 0u) && blood_ui_adopt(h) == h && !blood_win_overlay_at(hwnd, 200, 150));
+    (void)blood_ui_close(h);
+    puts("win_overlay_at: ok");
+    return 0;
+}
+"##
+        std.sys.write_text(c, src)?
+        let _ = run_cmd([
+            "clang.exe", "-std=c23", "-O1", "-Wall", "-Wextra", "-Wshadow", "-Werror",
+            "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS",
+            win_host_target_flag(), "-I.", "-Ipkg/ui", "-Ipkg/ui/mac", "-Ipkg/ui/win",
+            c, "pkg/ui/win/d3d12_win.c", "pkg/ui/win/shell_win.c", "pkg/ui/win/text_win.c", "pkg/ui/win/uia_win.c",
+            "-ld3d12", "-ldxgi", "-ldwrite", "-ldcomp", "-ldwmapi", "-limm32",
+            "-lole32", "-loleaut32", "-ldxguid", "-luser32", "-lgdi32", "-o", exe.clone(),
+        ])?
+        let out = run_cmd([exe])?
+        assert out.stdout.contains("win_overlay_at: ok")
+    }
+}
+
 test "the Windows UIA provider raises structure, coalesced spilled property, and focus events" {
     if std.os.target_os() != 2u8 { return }
     provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
