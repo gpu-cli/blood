@@ -3876,6 +3876,12 @@ void ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count) {
     if (g) g->icon_run_prefix = count;
 }
 
+bool ui_gpu_drew_overlay(const UiGpu *g) {
+    if (!g || !g->last_frame.valid) return false;
+    const UiLastFrame *f = &g->last_frame;
+    return (f->ov_q | f->ov_t | f->ov_i | f->ov_s | f->ov_g | f->ov_ig) != 0u;
+}
+
 uint64_t ui_gpu_render(
     UiGpu *g,
     const QuadInst *quads, uint32_t quad_count,

@@ -593,6 +593,12 @@ typedef struct WinShell {
     uint32_t          titlebar_flags;
     WinRectF         *titlebar_rects;
     uint32_t          titlebar_rect_count;
+    // Guarded by mu: overlay hit rects in points, the blocking ones first. Not explicit until the first set.
+    WinRectF         *overlay_hits;
+    uint32_t          overlay_hits_cap;
+    uint32_t          overlay_hits_len;
+    uint32_t          overlay_hits_blocking;
+    bool              overlay_hits_explicit;
     HICON             icon_small;
     HICON             icon_big;
     bool              has_custom_icon;
@@ -3392,6 +3398,7 @@ static void destroy_shell(WinShell *s, bool save_png) {
     }
 
     free(s->titlebar_rects);
+    free(s->overlay_hits);
     win_caption_frame_free(&s->cap_frame);
     free(s->icon_runs);
     free(s->icon_text);
@@ -4091,6 +4098,9 @@ uint64_t blood_ui_adopt(uint64_t host) {
     win_clear_pending_char(s);
     s->last_mods = 0u;
     (void)ui_gpu_set_page_holes(s->gpu, NULL, 0u);
+    s->overlay_hits_len = 0u;
+    s->overlay_hits_blocking = 0u;
+    s->overlay_hits_explicit = false;
     s->ime_cursor = (UiImeCursor){ 0 };
     ui_ime_buf_free(&s->ime_preedit);
     ui_ime_commit_queue_free(&s->ime_commits);
@@ -4302,7 +4312,74 @@ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_
     if (blocking_len > rects_len) return 0uLL;
     if (rects_len > (uint64_t)UI_OVERLAY_HIT_CAP || (rects_len > 0uLL && !rects)) return 0uLL;
     BORROW_SHELL(s, host);
-    return s ? 1uLL : 0uLL;
+    if (!s) return 0uLL;
+    AcquireSRWLockExclusive(&s->mu);
+    if (rects_len > s->overlay_hits_cap) {
+        WinRectF *next = (WinRectF *)realloc(s->overlay_hits, (size_t)rects_len * sizeof(WinRectF));
+        if (!next) {
+            ReleaseSRWLockExclusive(&s->mu);
+            return 0uLL;
+        }
+        s->overlay_hits = next;
+        s->overlay_hits_cap = (uint32_t)rects_len;
+    }
+    uint32_t n = 0u, blocking = 0u;
+    for (uint64_t i = 0uLL; i < rects_len; i++) {
+        WinRectF r = { rects[i].rect[0], rects[i].rect[1], rects[i].rect[2], rects[i].rect[3] };
+        if (!isfinite(r.x) || !isfinite(r.y) || !isfinite(r.w) || !isfinite(r.h) || !(r.w > 0.0f) || !(r.h > 0.0f)) continue;
+        s->overlay_hits[n++] = r;
+        if (i < blocking_len) blocking++;
+    }
+    s->overlay_hits_len = n;
+    s->overlay_hits_blocking = blocking;
+    s->overlay_hits_explicit = true;
+    ReleaseSRWLockExclusive(&s->mu);
+    return 1uLL;
+}
+
+// As in shell_mac.m: 1/16 pt quantization and rounding to whole pixels may leave a strip at an edge.
+static inline double win_overlay_edge_eps(double es) {
+    return 0.5 / es + 0.0625;
+}
+
+uint32_t blood_win_overlay_at(void *hwnd, int32_t x, int32_t y) {
+    UiHostBorrow wb __attribute__((cleanup(ui_host_borrow_end))) = { &g_shells, 0uLL, NULL };
+    WinShell *s = borrow_shell_for_hwnd((HWND)hwnd, &wb.handle);
+    wb.ptr = s;
+    RECT cr;
+    if (!s || !GetClientRect(s->hwnd, &cr) || x < 0 || y < 0 || x >= cr.right || y >= cr.bottom) return 0u;
+    double es = (double)effective_scale(s), eps = win_overlay_edge_eps(es);
+    double px = (double)x / es, py = (double)y / es, w = (double)cr.right / es, h = (double)cr.bottom / es;
+    AcquireSRWLockShared(&s->mu);
+    bool is_explicit = s->overlay_hits_explicit, hit = false;
+    for (uint32_t i = 0u; i < s->overlay_hits_len && !hit; i++) {
+        const WinRectF *r = &s->overlay_hits[i];
+        double x1 = (double)r->x + (double)r->w, y1 = (double)r->y + (double)r->h;
+        // A rect that ends at the edge of the window goes on to its last pixel.
+        hit = px >= (double)r->x && (px < x1 || x1 >= w - eps) && py >= (double)r->y && (py < y1 || y1 >= h - eps);
+    }
+    ReleaseSRWLockShared(&s->mu);
+    return (is_explicit ? hit : ui_gpu_drew_overlay(s->gpu)) ? 1u : 0u;
+}
+
+uint32_t blood_win_overlay_blocks(void *hwnd, float x, float y, float w, float h) {
+    UiHostBorrow wb __attribute__((cleanup(ui_host_borrow_end))) = { &g_shells, 0uLL, NULL };
+    WinShell *s = borrow_shell_for_hwnd((HWND)hwnd, &wb.handle);
+    wb.ptr = s;
+    RECT cr;
+    if (!s || !GetClientRect(s->hwnd, &cr)) return 0u;
+    double es = (double)effective_scale(s), eps = win_overlay_edge_eps(es);
+    double x0 = fmax((double)x, 0.0), y0 = fmax((double)y, 0.0);
+    double x1 = fmin((double)x + (double)w, (double)cr.right / es), y1 = fmin((double)y + (double)h, (double)cr.bottom / es);
+    AcquireSRWLockShared(&s->mu);
+    bool is_explicit = s->overlay_hits_explicit, blocked = false;
+    for (uint32_t i = 0u; i < s->overlay_hits_blocking && !blocked && x1 > x0 && y1 > y0; i++) {
+        const WinRectF *r = &s->overlay_hits[i];
+        blocked = (double)r->x <= x0 + eps && (double)r->y <= y0 + eps
+            && (double)r->x + (double)r->w >= x1 - eps && (double)r->y + (double)r->h >= y1 - eps;
+    }
+    ReleaseSRWLockShared(&s->mu);
+    return (is_explicit ? blocked : ui_gpu_drew_overlay(s->gpu)) ? 1u : 0u;
 }
 
 // 8. blood_ui_toggle_fullscreen
