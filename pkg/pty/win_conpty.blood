@@ -604,7 +604,7 @@ priv fn win_resolve_program(program: str, path_raw: str) -> str needs { PtySys }
     program.clone()
 }
 
-priv fn win_spawn(program: str, args: [str], opts: SpawnOptions) -> WinPty needs { PtySys } fails { std.sys.IoError } {
+priv fn win_spawn(program: str, args: [str], opts: SpawnOptions) -> WinPty needs { PtySys, std.os.Libc } fails { std.sys.IoError } {
     if !(std.os.target() is .Windows) {
         fail std.sys.io_of(std.os.ENOSYS, program)
     }

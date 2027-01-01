@@ -38,4 +38,5 @@ Repository verification scripts, conformance harnesses, fuzzers, release helpers
 - `win-release-readme.md`, `win-release-smoke.sh`, `win-release-targets.tsv` — Windows release packaging and smoke tests
 - `stage-compiler-share.sh` (`stage-compiler-share-test.sh`) — stage the `share/` directory and migration metadata for a compiler release
 - `check-packaged-std.sh`, `smoke-linux-compiler-release.sh`, `smoke-real-pkg.sh` (`smoke-real-pkg-test.sh`) — release and package smoke checks
+- `smoke-fetched-app.sh` - compiles `apps/bterm` for Windows, macOS and Linux with its packages fetched instead of local, so a `std` call that a fetched package may not make is found
 - `dev-x64-oracle.sh`, `query-arm64-test.sh` - development backend and incremental query oracles
