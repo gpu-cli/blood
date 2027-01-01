@@ -37,7 +37,7 @@ behind a structurally linear `Pty` handle.
 `Pty` carries a private `linear struct` guard, so every spawned handle must be consumed by
 `Pty.close(move p)` or `Pty.kill_and_close(move p)`.
 
-- `Pty.spawn(program, args, options) -> Pty needs { PtySys } fails { std.sys.IoError }` — spawns
+- `Pty.spawn(program, args, options) -> Pty needs { PtySys, std.os.Libc } fails { std.sys.IoError }` — spawns
   `program` (`argv[0] = program`) attached to a fresh PTY.
 - `Pty.read_some(mut p, mut into) -> u64 needs { PtySys, std.os.Libc } fails { std.sys.IoError }` —
   appends one read into `into`, returning `0` and marking `is_eof` on EOF (including Linux `EIO`

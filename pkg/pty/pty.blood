@@ -557,7 +557,7 @@ pub fn Pty.spawn(
     program: str,
     args: [str],
     options: SpawnOptions,
-) -> Pty needs { PtySys } fails { std.sys.IoError } {
+) -> Pty needs { PtySys, std.os.Libc } fails { std.sys.IoError } {
     if std.os.target() is .Wasm {
         fail std.sys.io_of(std.os.ENOSYS, program)
     }

@@ -321,11 +321,12 @@ priv fn winp_make_pipe_pair(
     program: str,
 ) -> (u64, u64) fails { std.sys.IoError } {
     let writes = dir is .ParentWrite
-    let (parent_h, child_h) = std.sys.win_private_pipe(std.sys.WinPrivatePipe {
+    let spec = std.sys.WinPrivatePipe {
         parent_writes: writes,
         child_extra: if writes { WINP_FILE_WRITE_ATTRIBUTES } else { WINP_FILE_READ_ATTRIBUTES },
         child_inherits: true,
-    }, program)?
+    }
+    let (parent_h, child_h) = provide { std.os.Libc } { std.sys.win_private_pipe(spec, program)? }
     if winp_create_iocp(parent_h, iocp, key) == 0u64 {
         let err: u32 = winp_get_last_error()
         winp_close_handle(child_h)

@@ -184,7 +184,13 @@ priv fn winp_pipe_ends(spec: std.sys.WinPrivatePipe, name_ptr: u64, block: u64) 
 
 /// Makes a pipe that only this process can open, and returns the parent's and the child's end.
 /// Fails rather than make one without its access list. `program` names what it is for in the error.
-pub fn std.sys.win_private_pipe(spec: std.sys.WinPrivatePipe, program: str) -> (u64, u64) fails { std.sys.IoError } {
+///
+/// It calls Windows itself, and `needs { std.os.Libc }` says so: a fetched package may use it only
+/// where it was granted foreign calls (`allow_ffi`). Without a `needs` no fetched package could,
+/// whatever it was granted, and every program with the fetched `pty` would be refused for Windows.
+pub fn std.sys.win_private_pipe(
+    spec: std.sys.WinPrivatePipe, program: str,
+) -> (u64, u64) needs { std.os.Libc } fails { std.sys.IoError } {
     if !(std.os.target() is .Windows) { fail std.sys.io_of(std.os.ENOSYS, program) }
     let advapi = match std.rt.win_load_system_dll("advapi32.dll") {
         .Ok(h) => h,
