@@ -784,6 +784,10 @@ typedef struct UiLastFrame {
     UiGlyphBand ov_ig_bands[UI_MAX_DRAW_BAND + 1u];
 } UiLastFrame;
 
+typedef struct WinPageHole {
+    float x, y, w, h;
+} WinPageHole;
+
 struct UiGpu {
     UiWinShared                *shared;
     uint64_t                    dev_gen;
@@ -909,6 +913,11 @@ struct UiGpu {
     HMONITOR                    ct_monitor;
     UiClearTypeParams           ct_params_cached;
     UiLastFrame                 last_frame;
+    // Page holes in points for the next frame, and in pixels as last_frame was drawn with them.
+    WinPageHole                 holes[BLOOD_WIN_PAGE_HOLES_MAX];
+    D3D12_RECT                  drawn_holes[BLOOD_WIN_PAGE_HOLES_MAX];
+    uint32_t                    hole_count;
+    uint32_t                    drawn_hole_count;
 
     // Per-window async HLSL shader reload state (guarded by pso_mu; worker spawned lazily).
     SRWLOCK                     pso_mu;
@@ -3301,6 +3310,11 @@ static void encode_scene_pass(
         0u, f->base_g, f->base_g_bands, f->base_g_band_n, f->clip_cnt,
         use_ct, f->ct_params, f->bg_opaque, f->gray_params
     );
+    // A count of 0 would clear the whole target.
+    if (g->drawn_hole_count > 0u) {
+        static const float k_clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        ID3D12GraphicsCommandList_ClearRenderTargetView(cmd, rtv, k_clear, g->drawn_hole_count, g->drawn_holes);
+    }
     draw_layer(
         g, cmd, psos, f->ov_max_band, f->ov_mask,
         f->base_q, f->ov_q, f->base_t, f->ov_t, f->base_i, f->ov_i,
@@ -3465,6 +3479,36 @@ static bool build_ct_quads(UiGpu *g, uint32_t qn, uint32_t fb_cn, bool bg_opaque
         g->ct_quads[n++] = rec;
     }
     *out_n = n;
+    return true;
+}
+
+// Puts the page holes between the base and the overlay quads, as what takes the opaque backing away. So an overlay glyph over
+// a hole is ClearType only on an opaque overlay quad of its own; any other is drawn in gray with its own alpha. The base
+// glyphs are drawn before the holes, so those need only the first *base_n.
+static bool add_hole_ct_quads(UiGpu *g, uint32_t base_q, uint32_t *n, uint32_t *base_n) {
+    uint32_t hn = g->drawn_hole_count;
+    *base_n = *n;
+    if (hn == 0u || base_q == 0u) return true;
+    if (*n + hn > g->ct_quads_cap) {
+        UiCtQuad *buf = realloc(g->ct_quads, (size_t)(*n + hn) * sizeof(UiCtQuad));
+        if (!buf) return false;
+        g->ct_quads = buf;
+        g->ct_quads_cap = *n + hn;
+    }
+    uint32_t at = *n;
+    while (at > 0u && g->ct_quads[at - 1u].q_idx >= base_q) at--;
+    *base_n = at;
+    memmove(g->ct_quads + at + hn, g->ct_quads + at, (size_t)(*n - at) * sizeof(UiCtQuad));
+    float inv = 1.0f / fmaxf(g->scale, 1e-4f);
+    for (uint32_t i = 0u; i < hn; i++) {
+        const D3D12_RECT *r = &g->drawn_holes[i];
+        g->ct_quads[at + i] = (UiCtQuad){
+            .x0 = (float)r->left * inv, .y0 = (float)r->top * inv,
+            .x1 = (float)r->right * inv, .y1 = (float)r->bottom * inv,
+            .q_idx = base_q - 1u,
+        };
+    }
+    *n += hn;
     return true;
 }
 
@@ -3803,6 +3847,31 @@ static void snap_1to1_images(const UiGpu *g, ImageInst *imgs, uint32_t count, fl
     }
 }
 
+bool ui_gpu_set_page_holes(UiGpu *g, const float *rects_xywh, uint32_t count) {
+    if (!g || count > BLOOD_WIN_PAGE_HOLES_MAX) return false;
+    size_t len = (size_t)count * sizeof(WinPageHole);
+    if (count == g->hole_count && (count == 0u || memcmp(g->holes, rects_xywh, len) == 0)) return false;
+    if (count > 0u) memcpy(g->holes, rects_xywh, len);
+    g->hole_count = count;
+    return true;
+}
+
+// Each edge goes to its nearest pixel, so that the edges of a hole and of a page with the same rect are the same.
+static void place_page_holes(UiGpu *g) {
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < g->hole_count; i++) {
+        const WinPageHole *h = &g->holes[i];
+        float x0 = h->x * g->scale, y0 = h->y * g->scale;
+        float x1 = (h->x + h->w) * g->scale, y1 = (h->y + h->h) * g->scale;
+        D3D12_RECT r = {
+            lroundf(fminf(fmaxf(x0, 0.0f), (float)g->px_w)), lroundf(fminf(fmaxf(y0, 0.0f), (float)g->px_h)),
+            lroundf(fminf(fmaxf(x1, 0.0f), (float)g->px_w)), lroundf(fminf(fmaxf(y1, 0.0f), (float)g->px_h)),
+        };
+        if (r.right > r.left && r.bottom > r.top) g->drawn_holes[n++] = r;
+    }
+    g->drawn_hole_count = n;
+}
+
 void ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count) {
     if (g) g->icon_run_prefix = count;
 }
@@ -3834,6 +3903,7 @@ uint64_t ui_gpu_render(
     lf->theme_light = theme_light;
     lf->ct_ready = false;
     lf->ct_params = 0u;
+    place_page_holes(g);
 
     // 1. Partition quads (base then overlay, band-sorted), prepending opaque sidebar backing on
     // opaque/offscreen targets; onscreen DirectComposition stays transparent so DWM Mica shows through.
@@ -4060,14 +4130,14 @@ uint64_t ui_gpu_render(
         memset(g->glyph_op_bits, 0, (size_t)((gn + 31u) >> 5u) * sizeof(uint32_t));
     }
     if ((ct_frame && (base_g + ov_g) > 0u) || (!bg_opaque && gn > 0u && qn > 0u)) {
-        uint32_t cq_n = 0u;
-        if (build_ct_quads(g, qn, fb_cn, bg_opaque, &cq_n)) {
+        uint32_t cq_n = 0u, base_cq_n = 0u;
+        if (build_ct_quads(g, qn, fb_cn, bg_opaque, &cq_n) && add_hole_ct_quads(g, base_q, &cq_n, &base_cq_n)) {
             float inv_scale = 1.0f / fmaxf(g->scale, 1e-4f);
             float aa_pad = 1.0f / fmaxf(g->scale, 1.0f);
             uint32_t probes_left = UI_CT_MAX_PROBES;
             bool mark_op = !bg_opaque;
             bool b_any = classify_layer_glyphs_ct(
-                g, g->ct_quads, cq_n, base_max_band, 0u, base_q,
+                g, g->ct_quads, base_cq_n, base_max_band, 0u, base_q,
                 0u, base_g, lf->base_g_bands, lf->base_g_band_n,
                 cn, inv_scale, aa_pad, bg_opaque, ct_frame, mark_op, &probes_left
             );
@@ -4078,7 +4148,7 @@ uint64_t ui_gpu_render(
             );
             if (mark_op && (base_ig + ov_ig) > 0u) {
                 (void)classify_layer_glyphs_ct(
-                    g, g->ct_quads, cq_n, base_max_band, 0u, base_q,
+                    g, g->ct_quads, base_cq_n, base_max_band, 0u, base_q,
                     base_g + ov_g, base_ig, lf->base_ig_bands, lf->base_ig_band_n,
                     cn, inv_scale, aa_pad, bg_opaque, false, true, &probes_left
                 );

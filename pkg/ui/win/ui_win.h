@@ -221,6 +221,8 @@ uint64_t ui_gpu_pending_fence(UiGpu *g, uint64_t token);
 // caller runs [count..run_count) are shaped first (preserving MAX_GLYPHS priority), while
 // lowered icon glyphs still draw before caller glyphs within each layer and draw band.
 void     ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count);
+// Sets the page holes of the next frames (BLOOD_WIN_PAGE_HOLES_MAX at most, finite). Returns whether they changed.
+bool     ui_gpu_set_page_holes(UiGpu *g, const float *rects_xywh, uint32_t count);
 uint64_t ui_gpu_render(
     UiGpu *g,
     const QuadInst *quads, uint32_t quad_count,
@@ -337,6 +339,14 @@ uint32_t blood_win_set_titlebar(
 // (opaque HWND). Pass (hwnd, NULL, 0, 0) to restore the EXE's icon resource 1 at the window's DPI.
 // Must be called on the window's owner thread. Returns 1 on success, 0 on failure.
 uint32_t blood_win_set_window_icon(void *hwnd, const uint8_t *rgba, uint32_t w, uint32_t h);
+#define BLOOD_WIN_PAGE_HOLES_MAX 512u
+// Sets where the live Blood UI window owning hwnd (opaque HWND) lets what lies below it be seen, such as a web page in a
+// DirectComposition tree that is not topmost: rect_count * [x, y, w, h] in logical points, 0 for nowhere. The base layer is
+// cleared to transparent there, and the overlay layer is drawn over it. Overlay text over a hole is gray, except on an opaque
+// overlay quad. When they change, the window gets an EV_RESIZE with the size it has, so that the app draws again.
+// Must be called on the window's owner thread. Returns 1 on success, 0 on failure, or when the window can't be seen through
+// (the HWND swapchain fallback) or there are too many.
+uint32_t blood_win_set_page_holes(void *hwnd, const float *rects_xywh, uint32_t rect_count);
 // Flag bits written to out_words[0] by blood_win_system_appearance, and total word count.
 #define BLOOD_WIN_APPEARANCE_APPS_LIGHT    0x01u // Personalize\AppsUseLightTheme != 0 (default 1 when absent).
 #define BLOOD_WIN_APPEARANCE_SYSTEM_LIGHT  0x02u // Personalize\SystemUsesLightTheme != 0 (default 0 when absent).
