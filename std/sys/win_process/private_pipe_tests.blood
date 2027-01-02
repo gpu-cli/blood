@@ -155,10 +155,10 @@ test "a private pipe that another program reached first is closed" {
 
 test "both ends of a private pipe carry bytes on Windows" {
     if !(std.os.target() is .Windows) {
-        assert (try std.sys.win_private_pipe(PP_SPEC, "x")) is .Err(_)
+        assert (try { provide { std.os.Libc } { std.sys.win_private_pipe(PP_SPEC, "x")? } }) is .Err(_)
         return
     }
-    let (parent, child) = std.sys.win_private_pipe(PP_SPEC, "x")?
+    let (parent, child) = provide { std.os.Libc } { std.sys.win_private_pipe(PP_SPEC, "x")? }
     winp_close_handle(child)
     winp_close_handle(parent)
 }
